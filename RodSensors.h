@@ -139,6 +139,16 @@ public:
         return encoderVal;
     };
 
+    void SetEncoderVal(int newVal)
+    {
+        encoderVal = (newVal % 10 + 10) % 10;
+    };
+
+    void SetWaveformIndex(int newIndex)
+    {
+        waveformIndex = newIndex;
+    };
+
     int GetWaveformIndex()
     {
         return waveformIndex;

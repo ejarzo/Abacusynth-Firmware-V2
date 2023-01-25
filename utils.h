@@ -14,6 +14,13 @@ inline float constrain(float in, int outMin, int outMax)
     return in;
 }
 
+inline float potToFreq(float val)
+{
+    int note = int(val * 80 + 20);
+    note = constrain(note, 10, 100);
+    return mtof(note);
+}
+
 inline float rangeToFilterFreq(int range)
 {
     float exp = range * 11 / 128.0 + 5;

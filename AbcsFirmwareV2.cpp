@@ -1,6 +1,7 @@
 #include "daisy_seed.h"
 #include "daisysp.h"
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 #define DEBUG false
@@ -62,6 +63,8 @@ using namespace daisysp;
 #define PIN_ENC_4_B 1
 #define PIN_ENC_4_BTN 2
 
+#define KNOB_CHANGE_THRESH 0.03f
+
 /* Which multiplexer input maps to which rod */
 uint8_t tcaIndexMap[NUM_RODS] = {
     TCA_IDX_1,
@@ -105,9 +108,12 @@ DistanceSensorManager distanceSensorManager;
 AnalogControl gainPot;
 float gain = 1.f;
 
-float attackPotVal, decayPotVal, sustainPotVal, releasePotVal = 1.f;
+float k1, k2, k3, k4 = 0.f;
+float k1Prev, k2Prev, k3Prev, k4Prev = 0.f;
+// float attackPotVal, decayPotVal, sustainPotVal, releasePotVal = 1.f;
 
 int adsrMode = 1;
+int midiMode = false;
 
 size_t currentPolyphony = MAX_POLYPHONY;
 
@@ -145,6 +151,7 @@ void NextSamples(float &sig)
     sig = result / NUM_RODS;
 }
 
+int count = 0;
 void AudioCallback(AudioHandle::InterleavingInputBuffer in,
                    AudioHandle::InterleavingOutputBuffer out,
                    size_t size)
@@ -183,10 +190,57 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
         // sig = filt.Low()
         out[i] = out[i + 1] = sig * gain;
     }
+
+    if (count >= 500)
+    {
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            rodOscillators[i].Loop();
+        }
+    }
+}
+
+void TriggerNote(int note, int velocity)
+{
+    /* TODO: better way of doing this? */
+
+    /* Get voice */
+    Voice *freeVoice = voiceHandler.FindFreeVoice(note);
+    if (freeVoice == NULL)
+        return;
+
+    /* Set note but don't trigger */
+    freeVoice->OnNoteOn(note, velocity);
+
+    /* Update oscillators with all notes (do we need to do all?) */
+    /* Would need freeVoice index */
+    for (size_t i = 0; i < currentPolyphony; i++)
+    {
+        Voice *v = &voices[i];
+        float noteFreq = mtof(v->GetNote());
+        for (size_t j = 0; j < NUM_RODS; j++)
+        {
+            rodOscillators[j].SetFundamentalFreq(noteFreq, i);
+        }
+    }
+
+    /* Trigger ADSR */
+    freeVoice->TriggerNote();
 }
 
 void HandleMidiMessage(MidiEvent m)
 {
+    /* Cancels drone when midi key is pressed */
+    if (!midiMode)
+    {
+        voiceHandler.FreeAllVoices();
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            rodOscillators[i].SetAmp(1);
+        }
+        midiMode = true;
+    }
+
     switch (m.type)
     {
     case PitchBend:
@@ -251,30 +305,7 @@ void HandleMidiMessage(MidiEvent m)
         if (m.data[1] == 0)
             return;
 
-        /* TODO: better way of doing this? */
-
-        /* Get voice */
-        Voice *freeVoice = voiceHandler.FindFreeVoice(p.note);
-        if (freeVoice == NULL)
-            return;
-
-        /* Set note but don't trigger */
-        freeVoice->OnNoteOn(p.note, p.velocity);
-
-        /* Update oscillators with all notes (do we need to do all?) */
-        /* Would need freeVoice index */
-        for (size_t i = 0; i < currentPolyphony; i++)
-        {
-            Voice *v = &voices[i];
-            float note = mtof(v->GetNote());
-            for (size_t j = 0; j < NUM_RODS; j++)
-            {
-                rodOscillators[j].SetFundamentalFreq(note, i);
-            }
-        }
-
-        /* Trigger ADSR */
-        freeVoice->TriggerNote();
+        TriggerNote(p.note, p.velocity);
         break;
     }
     case NoteOff:
@@ -291,23 +322,47 @@ void HandleMidiMessage(MidiEvent m)
     {
         /* TODO: update with pitch bend */
         ControlChangeEvent p = m.AsControlChange();
-        float normal = ((float)p.value / 127.0f);
+        // float normal = ((float)p.value / 127.0f);
 
         switch (p.control_number)
         {
-        case 1:
-            // CC 1 for cutoff.
-            // filt.SetFreq(mtof((float)p.value));
-            voiceHandler.SetAttack(normal * 5.f + 0.002f);
+        /* Set ADSR */
+        // case 1:
+        //     voiceHandler.SetAttack(normal * 5.f + 0.002f);
+        //     break;
+        // case 2:
+        //     voiceHandler.SetDecay(normal * 5.f + 0.05f);
+        //     break;
+        // case 3:
+        //     voiceHandler.SetSustain(normal);
+        //     break;
+        // case 4:
+        //     voiceHandler.SetRelease(normal * 5.f + 0.002f);
+        //     break;
+        /* Set Waveforms */
+        case 5:
+            rodSensors[0].SetWaveformIndex(p.value);
             break;
-        case 2:
-            voiceHandler.SetDecay(normal * 5.f + 0.05f);
+        case 6:
+            rodSensors[1].SetWaveformIndex(p.value);
             break;
-        case 3:
-            voiceHandler.SetSustain(normal);
+        case 7:
+            rodSensors[2].SetWaveformIndex(p.value);
             break;
-        case 4:
-            voiceHandler.SetRelease(normal * 5.f + 0.002f);
+        case 8:
+            rodSensors[3].SetWaveformIndex(p.value);
+            break;
+        case 9:
+            rodSensors[0].SetEncoderVal(p.value);
+            break;
+        case 10:
+            rodSensors[1].SetEncoderVal(p.value);
+            break;
+        case 11:
+            rodSensors[2].SetEncoderVal(p.value);
+            break;
+        case 12:
+            rodSensors[3].SetEncoderVal(p.value);
             break;
         default:
             break;
@@ -325,6 +380,7 @@ int main(void)
 {
     float sample_rate;
     int count = 0;
+    int count2 = 0;
 
     hw.Init();
     hw.SetAudioBlockSize(4);
@@ -335,6 +391,10 @@ int main(void)
         hw.StartLog(true);
     }
     System::Delay(200);
+    if (DEBUG)
+    {
+        hw.PrintLine("HELLO");
+    }
 
     sample_rate = hw.AudioSampleRate();
 
@@ -356,7 +416,7 @@ int main(void)
     rodSensors[2].Init(3, hw.GetPin(PIN_BREAKBEAM_IN_3), hw.GetPin(PIN_ENC_3_A), hw.GetPin(PIN_ENC_3_B), hw.GetPin(PIN_ENC_3_BTN));
     rodSensors[3].Init(4, hw.GetPin(PIN_BREAKBEAM_IN_4), hw.GetPin(PIN_ENC_4_A), hw.GetPin(PIN_ENC_4_B), hw.GetPin(PIN_ENC_4_BTN));
 
-    filt.Init(sample_rate);
+    // filt.Init(sample_rate);
 
     /* ADC Setup */
     const int numAdcChannels = 5;
@@ -380,6 +440,13 @@ int main(void)
     hw.StartAudio(AudioCallback);
     midi.StartReceive();
 
+    if (!midiMode)
+    {
+        System::Delay(1500);
+        TriggerNote(50, 124);
+        TriggerNote(57, 124);
+    }
+
     for (;;)
     {
         /* MIDI */
@@ -393,7 +460,7 @@ int main(void)
         // hw.SetLed(rodSensors[0].GetPulse());
 
         /* Distance Sensors are slow */
-        if (count >= 8000)
+        if (count > 3000)
         {
             distanceSensorManager.UpdateRanges();
             // if (DEBUG)
@@ -408,34 +475,220 @@ int main(void)
         }
         count++;
 
-        /* TODO change to AnalogControl? */
-        gain = 1.f - hw.adc.GetFloat(0);
-        if (gain < 0.04f)
-            gain = 0.0f;
+        if (count2 > 32)
+        {
+            /* TODO change to AnalogControl? */
+            gain = 1.f - hw.adc.GetFloat(0) - 0.09;
+            if (gain < 0.01f)
+                gain = 0.0f;
 
-        float newAttackVal = hw.adc.GetFloat(1);
-        if (abs(newAttackVal - attackPotVal) > 0.03f)
-        {
-            attackPotVal = newAttackVal;
-            voiceHandler.SetAttack(newAttackVal * 5.f);
+            /* ADSR KNOBS */
+            k1 = hw.adc.GetFloat(1);
+            k2 = hw.adc.GetFloat(2);
+            k3 = hw.adc.GetFloat(3);
+            k4 = hw.adc.GetFloat(4);
+
+            if (midiMode)
+            {
+                if (abs(k1 - k1Prev) > KNOB_CHANGE_THRESH)
+                {
+                    voiceHandler.SetAttack((k1 - 0.1f) * 5.f);
+                    k1Prev = k1;
+                }
+                if (abs(k2 - k2Prev) > KNOB_CHANGE_THRESH)
+                {
+                    voiceHandler.SetDecay(k2 * 5.f);
+                    k2Prev = k2;
+                }
+                if (abs(k3 - k3Prev) > KNOB_CHANGE_THRESH)
+                {
+                    voiceHandler.SetSustain(k3);
+                    k3Prev = k3;
+                }
+                if (abs(k4 - k4Prev) > KNOB_CHANGE_THRESH)
+                {
+                    voiceHandler.SetRelease(k4 * 5.f);
+                    k4Prev = k4;
+                }
+            }
+
+            else
+            {
+                if (abs(k1 - k1Prev) > KNOB_CHANGE_THRESH)
+                {
+                    for (size_t i = 0; i < NUM_RODS; i++)
+                    {
+                        rodOscillators[i].SetFundamentalFreq(potToFreq(k1), 0);
+                    }
+                    k1Prev = k1;
+                }
+                if (abs(k2 - k2Prev) > KNOB_CHANGE_THRESH)
+                {
+                    for (size_t i = 0; i < NUM_RODS; i++)
+                    {
+                        rodOscillators[i].SetFundamentalFreq(potToFreq(k2), 1);
+                    }
+                    k2Prev = k2;
+                }
+                if (abs(k3 - k3Prev) > KNOB_CHANGE_THRESH)
+                {
+                    for (size_t i = 0; i < NUM_RODS; i++)
+                    {
+                        rodOscillators[i].SetAmp(k3, 0);
+                    }
+                    k3Prev = k3;
+                }
+                if (abs(k4 - k4Prev) > KNOB_CHANGE_THRESH)
+                {
+                    for (size_t i = 0; i < NUM_RODS; i++)
+                    {
+                        rodOscillators[i].SetAmp(k4, 1);
+                    }
+                    k4Prev = k4;
+                }
+            }
+            count2 = 0;
         }
-        float newDecayVal = hw.adc.GetFloat(2);
-        if (abs(newDecayVal - decayPotVal) > 0.03f)
-        {
-            decayPotVal = newDecayVal;
-            voiceHandler.SetDecay(newDecayVal * 5.f);
-        }
-        float newSustainVal = hw.adc.GetFloat(3);
-        if (abs(newSustainVal - sustainPotVal) > 0.03f)
-        {
-            sustainPotVal = newSustainVal;
-            voiceHandler.SetSustain(newSustainVal);
-        }
-        float newReleaseVal = hw.adc.GetFloat(4);
-        if (abs(newReleaseVal - releasePotVal) > 0.03f)
-        {
-            releasePotVal = newReleaseVal;
-            voiceHandler.SetRelease(newReleaseVal * 5.f);
-        }
+        count2++;
+
+        // if (abs(k1 - k1Prev) > KNOB_CHANGE_THRESH)
+        // {
+        //     if (midiMode)
+        //     {
+        //         voiceHandler.SetAttack((k1 - 0.1f) * 5.f);
+        //     }
+        //     else
+        //     {
+        //         int note = int(k1 * 80 + 20);
+        //         note = constrain(note, 10, 100);
+        //         float freq = mtof(note);
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetFundamentalFreq(freq, 0);
+        //         }
+        //     }
+        //     k1Prev = k1;
+        // }
+
+        // if (abs(k2 - k2Prev) > KNOB_CHANGE_THRESH)
+        // {
+        //     if (midiMode)
+        //     {
+        //         voiceHandler.SetDecay(k2 * 5.f);
+        //     }
+        //     else
+        //     {
+        //         int note = int(k1 * 80 + 20);
+        //         note = constrain(note, 10, 100);
+        //         float freq = mtof(note);
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetFundamentalFreq(freq, 1);
+        //         }
+        //     }
+        //     k2Prev = k2;
+        // }
+
+        // if (abs(k3 - k3Prev) > KNOB_CHANGE_THRESH)
+        // {
+        //     if (midiMode)
+        //     {
+        //         voiceHandler.SetSustain(k3);
+        //     }
+        //     else
+        //     {
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetAmp(k3, 0);
+        //         }
+        //     }
+        //     k3Prev = k3;
+        // }
+
+        // if (abs(k4 - k4Prev) > KNOB_CHANGE_THRESH)
+        // {
+        //     if (midiMode)
+        //     {
+        //         voiceHandler.SetRelease(k4 * 5.f);
+        //     }
+        //     else
+        //     {
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetAmp(k4, 1);
+        //         }
+        //     }
+        //     k4Prev = k4;
+        // }
+
+        // if (midiMode)
+        // {
+        //     float newAttackVal = hw.adc.GetFloat(1);
+        //     if (abs(newAttackVal - attackPotVal) > 0.03f)
+        //     {
+        //         // newAttackVal = sqrt(newAttackVal - .1f);
+        //         newAttackVal = newAttackVal - 0.1f;
+        //         attackPotVal = newAttackVal;
+        //         voiceHandler.SetAttack(newAttackVal * 5.f);
+        //     }
+
+        //     float newDecayVal = hw.adc.GetFloat(2);
+        //     if (abs(newDecayVal - decayPotVal) > 0.03f)
+        //     {
+        //         decayPotVal = newDecayVal;
+        //         voiceHandler.SetDecay(newDecayVal * 5.f);
+        //     }
+
+        //     float newSustainVal = hw.adc.GetFloat(3);
+        //     if (abs(newSustainVal - sustainPotVal) > 0.03f)
+        //     {
+        //         sustainPotVal = newSustainVal;
+        //         voiceHandler.SetSustain(newSustainVal);
+        //     }
+
+        //     float newReleaseVal = hw.adc.GetFloat(4);
+        //     if (abs(newReleaseVal - releasePotVal) > 0.03f)
+        //     {
+        //         releasePotVal = newReleaseVal;
+        //         voiceHandler.SetRelease(newReleaseVal * 5.f);
+        //     }
+        // }
+        // else
+        // {
+        //     float newAttackVal = hw.adc.GetFloat(1);
+        //     if (abs(newAttackVal - attackPotVal) > 0.03f)
+        //     {
+        //         float freq = mtof(int(newAttackVal * 80 + 20));
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetFundamentalFreq(freq, 0);
+        //         }
+        //     }
+        //     float newDecayVal = hw.adc.GetFloat(2);
+        //     if (abs(newDecayVal - sustainPotVal) > 0.03f)
+        //     {
+        //         float freq = mtof(int(newDecayVal * 80 + 20));
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetFundamentalFreq(freq, 1);
+        //         }
+        //     }
+        //     float newSustainVal = hw.adc.GetFloat(3);
+        //     if (abs(newSustainVal - sustainPotVal) > 0.03f)
+        //     {
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetAmp(newSustainVal, 0);
+        //         }
+        //     }
+        //     float newReleaseVal = hw.adc.GetFloat(4);
+        //     if (abs(newReleaseVal - sustainPotVal) > 0.03f)
+        //     {
+        //         for (size_t i = 0; i < NUM_RODS; i++)
+        //         {
+        //             rodOscillators[i].SetAmp(newReleaseVal, 1);
+        //         }
+        //     }
+        // }
     }
 }

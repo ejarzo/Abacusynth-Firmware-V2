@@ -3,6 +3,10 @@
 
 using namespace daisysp;
 
+#define MIN_ATTACK 0.001f
+#define MIN_DECAY 0.001f
+#define MIN_RELEASE 0.002f
+
 /* ========================= Single Voice ========================= */
 
 class Voice
@@ -150,16 +154,18 @@ public:
 
     void SetAttack(float v)
     {
+        float attack = fmaxf(v, MIN_ATTACK);
         for (size_t i = 0; i < max_voices; i++)
         {
-            voices[i].SetAttack(v);
+            voices[i].SetAttack(attack);
         }
     }
     void SetDecay(float v)
     {
+        float decay = fmaxf(v, MIN_DECAY);
         for (size_t i = 0; i < max_voices; i++)
         {
-            voices[i].SetDecay(v);
+            voices[i].SetDecay(decay);
         }
     }
     void SetSustain(float v)
@@ -171,9 +177,10 @@ public:
     }
     void SetRelease(float v)
     {
+        float release = fmaxf(v, MIN_RELEASE);
         for (size_t i = 0; i < max_voices; i++)
         {
-            voices[i].SetRelease(v);
+            voices[i].SetRelease(release);
         }
     }
     // void OnNoteOn(int noteNumber, int velocity)

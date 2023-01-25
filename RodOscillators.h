@@ -109,6 +109,11 @@ public:
 
     float Process(float amps[max_polyphony])
     {
+        // flt.SetFreq(filterCutoff);
+        // filterCutoff = filterCutoff * 0.08 + prevFilterCutoff * 0.92;
+        // flt.SetFreq(filterCutoff);
+        // prevFilterCutoff = filterCutoff;
+
         // iterate LFO
         sinZ = sinZ + lfoFreq * cosZ;
         cosZ = cosZ - lfoFreq * sinZ;
@@ -279,6 +284,10 @@ public:
         {
             oscillators[i].SetAmp(amp);
         }
+    }
+    void SetAmp(float amp, int target)
+    {
+        oscillators[target].SetAmp(amp);
     }
     void SetGain(float targetGain) { gainLine.Start(gain, fclamp(targetGain, 0, 1), 0.2); }
 };
