@@ -21,6 +21,8 @@ private:
     Svf flt;
     // Tone flt;
     Line gainLine;
+    Line lfoDepthLine;
+    Line lfoFreqLine;
 
     float lfoFreq;
     float lfoDepth;
@@ -39,6 +41,8 @@ private:
     float vibratoDepth;
     float gain;
     uint8_t gainLineFinished;
+    uint8_t lfoDepthLineFinished;
+    uint8_t lfoFreqLineFinished;
 
     /*
       Efficient LFO
@@ -75,6 +79,8 @@ public:
 
         flt.Init(sample_rate);
         gainLine.Init(sample_rate);
+        lfoDepthLine.Init(sample_rate);
+        lfoFreqLine.Init(sample_rate);
 
         currentPolyphony = max_polyphony;
 
@@ -126,6 +132,14 @@ public:
         {
             gain = gainLine.Process(&gainLineFinished);
         }
+        if (!lfoDepthLineFinished)
+        {
+            lfoDepth = lfoDepthLine.Process(&lfoDepthLineFinished);
+        }
+        if (!lfoFreqLineFinished)
+        {
+            lfoFreq = lfoFreqLine.Process(&lfoFreqLineFinished);
+        }
 
         float sum = 0.0f;
 
@@ -134,6 +148,7 @@ public:
             float fq = realFreqs[i];
             if (pitchBend != 1.f)
             {
+                /* TODO: Pitch bend affects the harmonics differently */
                 fq *= pitchBend;
             }
             /* Vibrato */
@@ -142,9 +157,7 @@ public:
                 float vibrato = lfoDepth * vibratoDepths[i] * sinZ;
                 fq += vibrato;
                 oscillators[i].SetFreq(fq + vibrato);
-                /* Todo reset freq (once) if not vibrato */
             }
-            // oscillators[i].SetFreq(fq);
             else if (pitchBend != 1.f)
             {
                 oscillators[i].SetFreq(fq);
@@ -176,6 +189,21 @@ public:
     void SetLfoTarget(int target)
     {
         lfoTarget = target;
+        if (lfoTarget == 0)
+        {
+            return;
+        }
+
+        /* Reset freq when switching away from vibrato */
+        for (size_t i = 0; i < currentPolyphony; i++)
+        {
+            float fq = realFreqs[i];
+            if (pitchBend != 1.f)
+            {
+                fq *= pitchBend;
+            }
+            oscillators[i].SetFreq(fq);
+        }
     }
 
     void SetPitchBend(float fq)
@@ -230,20 +258,24 @@ public:
 
     void SetLfoFreq(float freq)
     {
-        lfoFreq = freq / 10000.0;
+        // lfoFreq = freq / 10000.0;
 
         /* Auto set depth based on freq */
         // SetLfoDepth(fclamp(freq / 4, 0.f, 1.f));
 
-        lfoDepth = fclamp(freq / 4, 0.f, 1.f);
+        // lfoDepth = fclamp(freq / 4, 0.f, 1.f);
+        float targetDepth = fclamp(freq / 4, 0.f, 1.f);
+        lfoDepthLine.Start(lfoDepth, targetDepth, 0.1f);
+        float targetFreq = freq / 10000.0;
+        lfoFreqLine.Start(lfoFreq, targetFreq, 0.1f);
     }
 
-    void SetLfoDepth(float depth)
-    {
-        lfoDepth = depth * 0.05 + prevDepth * 0.95;
-        prevDepth = lfoDepth;
-        // vibratoDepth = lfoDepth * (realFreq * 0.05);
-    }
+    // void SetLfoDepth(float depth)
+    // {
+    //     lfoDepth = depth * 0.05 + prevDepth * 0.95;
+    //     prevDepth = lfoDepth;
+    //     // vibratoDepth = lfoDepth * (realFreq * 0.05);
+    // }
 
     void SetFilterCutoff(float freq)
     {

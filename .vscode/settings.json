@@ -1,3 +1,8 @@
 {
-  "workspaceKeybindings.useDfuUpload.enabled": true 
+  "workspaceKeybindings.useDfuUpload.enabled": true,
+  "files.associations": {
+    "chrono": "cpp",
+    "random": "cpp",
+    "limits": "cpp"
+  }
 }

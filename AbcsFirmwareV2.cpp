@@ -6,7 +6,7 @@
 
 #define DEBUG false
 
-#define MAX_POLYPHONY 5
+#define MAX_POLYPHONY 4
 
 #define NUM_WAVEFORMS 4
 #define NUM_LFO_TARGETS 2
@@ -86,6 +86,7 @@ MidiUartHandler midi;
 MidiUartHandler::Config midi_config;
 
 /* Test filter */
+Overdrive overdrive;
 Svf filt;
 
 /* Polyphony voices */
@@ -107,6 +108,7 @@ DistanceSensorManager distanceSensorManager;
 /* Gain */
 AnalogControl gainPot;
 float gain = 1.f;
+float prevGain = 1.f;
 
 float k1, k2, k3, k4 = 0.f;
 float k1Prev, k2Prev, k3Prev, k4Prev = 0.f;
@@ -186,18 +188,19 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
     for (size_t i = 0; i < size; i += 2)
     {
         NextSamples(sig);
+        // sig = overdrive.Process(sig);
         // filt.Process(sig);
         // sig = filt.Low()
         out[i] = out[i + 1] = sig * gain;
     }
 
-    if (count >= 500)
-    {
-        for (size_t i = 0; i < NUM_RODS; i++)
-        {
-            rodOscillators[i].Loop();
-        }
-    }
+    // if (count >= 500)
+    // {
+    //     for (size_t i = 0; i < NUM_RODS; i++)
+    //     {
+    //         rodOscillators[i].Loop();
+    //     }
+    // }
 }
 
 void TriggerNote(int note, int velocity)
@@ -230,17 +233,6 @@ void TriggerNote(int note, int velocity)
 
 void HandleMidiMessage(MidiEvent m)
 {
-    /* Cancels drone when midi key is pressed */
-    if (!midiMode)
-    {
-        voiceHandler.FreeAllVoices();
-        for (size_t i = 0; i < NUM_RODS; i++)
-        {
-            rodOscillators[i].SetAmp(1);
-        }
-        midiMode = true;
-    }
-
     switch (m.type)
     {
     case PitchBend:
@@ -259,6 +251,16 @@ void HandleMidiMessage(MidiEvent m)
     }
     case NoteOn:
     {
+        /* Cancels drone when midi key is pressed */
+        if (!midiMode)
+        {
+            voiceHandler.FreeAllVoices();
+            for (size_t i = 0; i < NUM_RODS; i++)
+            {
+                rodOscillators[i].SetAmp(1);
+            }
+            midiMode = true;
+        }
 
         NoteOnEvent p = m.AsNoteOn();
         if (DEBUG)
@@ -398,6 +400,8 @@ int main(void)
 
     sample_rate = hw.AudioSampleRate();
 
+    // overdrive.Init();
+
     /* Polyphony Voices */
     voiceHandler.Init(sample_rate);
 
@@ -460,7 +464,7 @@ int main(void)
         // hw.SetLed(rodSensors[0].GetPulse());
 
         /* Distance Sensors are slow */
-        if (count > 3000)
+        if (count > 4000)
         {
             distanceSensorManager.UpdateRanges();
             // if (DEBUG)
@@ -477,10 +481,13 @@ int main(void)
 
         if (count2 > 32)
         {
+            // if (abs(gain - prevGain) > KNOB_CHANGE_THRESH)
+            // {
             /* TODO change to AnalogControl? */
             gain = 1.f - hw.adc.GetFloat(0) - 0.09;
-            if (gain < 0.01f)
+            if (gain < 0.02f)
                 gain = 0.0f;
+            // }
 
             /* ADSR KNOBS */
             k1 = hw.adc.GetFloat(1);
@@ -518,7 +525,7 @@ int main(void)
                 {
                     for (size_t i = 0; i < NUM_RODS; i++)
                     {
-                        rodOscillators[i].SetFundamentalFreq(potToFreq(k1), 0);
+                        rodOscillators[i].SetFundamentalFreq(potToFreq(k1, 0, k1 - k1Prev), 0);
                     }
                     k1Prev = k1;
                 }
@@ -526,7 +533,7 @@ int main(void)
                 {
                     for (size_t i = 0; i < NUM_RODS; i++)
                     {
-                        rodOscillators[i].SetFundamentalFreq(potToFreq(k2), 1);
+                        rodOscillators[i].SetFundamentalFreq(potToFreq(k2, 1, k2 - k2Prev), 1);
                     }
                     k2Prev = k2;
                 }

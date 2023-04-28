@@ -1,9 +1,67 @@
 #include "daisy_pod.h"
 #include "daisysp.h"
 #include <math.h>
+#include <cstdlib>
 
 using namespace daisy;
 using namespace daisysp;
+
+// uint8_t rootNote = 50;
+#define NUM_NOTES 24
+
+int noteIndex1 = 10;
+int noteIndex2 = 15;
+
+uint8_t scale[NUM_NOTES] = {
+    38, 40, 42, 43, 45, 47, 48,
+    50, 52, 54, 55, 57, 59, 61,
+    62, 64, 66, 67, 69, 71, 73};
+
+int getNoteInScale1(float val, bool goUp)
+{
+    // int idx = floor(val * NUM_NOTES);
+    // int idx = floor(rand() % NUM_NOTES);
+    if (goUp)
+    {
+        noteIndex1 = noteIndex1 + ceil(rand() % 3);
+    }
+    else
+    {
+        noteIndex1 = noteIndex1 - ceil(rand() % 3);
+    }
+    if (noteIndex1 > NUM_NOTES - 1)
+    {
+        noteIndex1 = NUM_NOTES - 1;
+    }
+    if (noteIndex1 < 0)
+    {
+        noteIndex1 = 0;
+    }
+    return scale[noteIndex1];
+}
+int getNoteInScale2(float val, bool goUp)
+{
+    // int idx = floor(val * NUM_NOTES);
+    // int idx = floor(rand() % NUM_NOTES);
+    if (goUp)
+    {
+        noteIndex2 = noteIndex2 + ceil(rand() % 3);
+    }
+    else
+    {
+        noteIndex2 = noteIndex2 - ceil(rand() % 3);
+    }
+    if (noteIndex2 > NUM_NOTES - 2)
+    {
+        noteIndex2 = NUM_NOTES - 2;
+    }
+    if (noteIndex2 < 0)
+    {
+        noteIndex2 = 0;
+    }
+    return scale[noteIndex2];
+    // return scale[idx];
+}
 
 inline float constrain(float in, int outMin, int outMax)
 {
@@ -14,10 +72,19 @@ inline float constrain(float in, int outMin, int outMax)
     return in;
 }
 
-inline float potToFreq(float val)
+inline float potToFreq(float val, int potIndex, float diff)
 {
-    int note = int(val * 80 + 20);
-    note = constrain(note, 10, 100);
+    // int note = int(val * 80 + 20);
+    int note;
+    if (potIndex == 0)
+    {
+        note = getNoteInScale1(val, diff > 0);
+    }
+    if (potIndex == 1)
+    {
+        note = getNoteInScale2(val, diff > 0);
+    }
+    note = constrain(note, 10, 73);
     return mtof(note);
 }
 
