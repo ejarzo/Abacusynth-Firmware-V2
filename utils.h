@@ -17,6 +17,47 @@ uint8_t scale[NUM_NOTES] = {
     50, 52, 54, 55, 57, 59, 61,
     62, 64, 66, 67, 69, 71, 73};
 
+int modeRawToMode(float raw, int currMode)
+{
+    int modeInt = raw * 1000;
+    if (modeInt < 110)
+    {
+        return 0;
+    }
+    else if (modeInt < 175)
+    {
+        return 1;
+    }
+    else if (modeInt < 240)
+    {
+        return 2;
+    }
+    else if (modeInt < 320)
+    {
+        return 3;
+    }
+    else if (modeInt < 345)
+    {
+        return 4;
+    }
+    else if (modeInt < 390)
+    {
+        return 5;
+    }
+    else if (modeInt < 425)
+    {
+        return 6;
+    }
+    else if (modeInt < 500)
+    {
+        return 7;
+    }
+    else
+    {
+        return currMode;
+    }
+}
+
 int getNoteInScale1(float val, bool goUp)
 {
     // int idx = floor(val * NUM_NOTES);

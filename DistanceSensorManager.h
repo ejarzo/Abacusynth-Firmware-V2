@@ -9,7 +9,7 @@ using namespace daisysp;
 
 #define TCAADDR 0x70
 
-#define NUM_SENSORS 4
+#define NUM_SENSORS 3
 
 I2CHandle _i2c;
 

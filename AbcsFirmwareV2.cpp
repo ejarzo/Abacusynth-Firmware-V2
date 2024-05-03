@@ -4,20 +4,21 @@
 #include <math.h>
 #include <string.h>
 
-#define DEBUG false
+#define DEBUG true
 
 #define MAX_POLYPHONY 4
 
 #define NUM_WAVEFORMS 4
 #define NUM_LFO_TARGETS 2
 #define LONG_PRESS_THRESHOLD 700
-#define NUM_RODS 4
+#define NUM_RODS 3
 
 #define MIN_RANGE 10.f
 #define MAX_RANGE 120.f
 
 #include "./utils.h"
 #include "./RodOscillators.h"
+#include "./FmSynth.h"
 #include "./RodSensors.h"
 #include "./VoiceManager.h"
 #include "./DistanceSensorManager.h"
@@ -27,10 +28,10 @@ using namespace daisy::seed;
 using namespace daisysp;
 
 /* Breakbeams */
-#define PIN_BREAKBEAM_IN_1 15
-#define PIN_BREAKBEAM_IN_2 16
-#define PIN_BREAKBEAM_IN_3 17
-#define PIN_BREAKBEAM_IN_4 18
+#define PIN_BREAKBEAM_IN_1 18
+#define PIN_BREAKBEAM_IN_2 17
+#define PIN_BREAKBEAM_IN_3 16
+#define PIN_BREAKBEAM_IN_4 15
 
 /* Pots */
 #define PIN_POT_GAIN 19
@@ -43,35 +44,39 @@ using namespace daisysp;
 /* Distance Sensors */
 #define TCA_IDX_1 0
 #define TCA_IDX_2 1
-#define TCA_IDX_3 3
-#define TCA_IDX_4 2
+#define TCA_IDX_3 4
+#define TCA_IDX_4 3
 
 /* Encoders */
-#define PIN_ENC_1_A 3
-#define PIN_ENC_1_B 4
-#define PIN_ENC_1_BTN 5
+#define PIN_ENC_1_A 0
+#define PIN_ENC_1_B 1
+#define PIN_ENC_1_BTN 2
 
-#define PIN_ENC_2_A 6
-#define PIN_ENC_2_B 7
-#define PIN_ENC_2_BTN 8
+#define PIN_ENC_2_A 3
+#define PIN_ENC_2_B 4
+#define PIN_ENC_2_BTN 5
 
-#define PIN_ENC_3_A 25
-#define PIN_ENC_3_B 26
-#define PIN_ENC_3_BTN 27
+#define PIN_ENC_3_A 6
+#define PIN_ENC_3_B 7
+#define PIN_ENC_3_BTN 8
 
-#define PIN_ENC_4_A 0
-#define PIN_ENC_4_B 1
-#define PIN_ENC_4_BTN 2
+#define PIN_ENC_4_A 25
+#define PIN_ENC_4_B 26
+#define PIN_ENC_4_BTN 27
 
 #define KNOB_CHANGE_THRESH 0.03f
 
+// Mode selector switch
+#define NUM_MODES 8
+#define PIN_MODE_SW 28
+
 /* Which multiplexer input maps to which rod */
-uint8_t tcaIndexMap[NUM_RODS] = {
-    TCA_IDX_1,
-    TCA_IDX_2,
-    TCA_IDX_3,
-    TCA_IDX_4,
-};
+// uint8_t tcaIndexMap[NUM_RODS] = {
+//     // TCA_IDX_1,
+//     // TCA_IDX_2,
+//     // TCA_IDX_3,
+//     // TCA_IDX_4,
+// };
 
 /* Available waveforms */
 uint8_t waveforms[NUM_WAVEFORMS] = {
@@ -86,7 +91,19 @@ MidiUartHandler midi;
 MidiUartHandler::Config midi_config;
 
 /* Test filter */
-Overdrive overdrive;
+// Overdrive overdrive;
+
+/* FM Synth */
+Fm2 fm;
+FMSynth fmSynth;
+
+/* polyphonic fm synths */
+FMSynth fmSynths[MAX_POLYPHONY];
+
+/* Limiter */
+Limiter limiter;
+
+/* Filter */
 Svf filt;
 
 /* Polyphony voices */
@@ -109,6 +126,12 @@ DistanceSensorManager distanceSensorManager;
 AnalogControl gainPot;
 float gain = 1.f;
 float prevGain = 1.f;
+
+/* Mode Switch */
+AnalogControl modeSwitch;
+float modeRaw = 0.f;
+int modeInt = 0;
+// float prevModeRaw = 0.f;
 
 float k1, k2, k3, k4 = 0.f;
 float k1Prev, k2Prev, k3Prev, k4Prev = 0.f;
@@ -144,13 +167,41 @@ void NextSamples(float &sig)
         amps[i] = v->Process();
     }
 
-    /* Pass amps to each rod */
-    for (size_t i = 0; i < NUM_RODS; i++)
+    /* FM Test Mode */
+    if (modeInt == 1)
     {
-        result += rodOscillators[i].Process(amps);
+        float sig1 = rodOscillators[0].Process(amps);
+        float sig2 = rodOscillators[1].Process(amps);
+        float sig3 = rodOscillators[2].Process(amps);
+        sig = ((sig3 * sig2) + sig1) / 2;
     }
 
-    sig = result / NUM_RODS;
+    /* FM V2 */
+    if (modeInt == 2)
+    {
+        // float sig1 = fm.Process();
+        // float sig1 = fmSynth.Process();
+        // sig = sig1;
+        for (size_t i = 0; i < MAX_POLYPHONY; i++)
+        {
+            result += fmSynths[i].Process() * amps[i];
+            sig = result * .8f;
+        }
+    }
+
+    /* additive mode */
+    else
+    {
+        /* Pass amps to each rod */
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+
+            result += rodOscillators[i].Process(amps);
+            sig = result / NUM_RODS;
+        }
+        // result += rodOscillators[i].Process(amps);
+        // result *= rodOscillators[i].Process(amps);
+    }
 }
 
 int count = 0;
@@ -171,15 +222,23 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
 
         /* TODO clean up */
         int addrIdx = i;
-        if (i == 2)
-            addrIdx = 3;
-        if (i == 3)
-            addrIdx = 2;
+        float normalRange = distanceSensorManager.GetNormalizedRange(addrIdx);
 
-        rodOscillators[i].SetRange(distanceSensorManager.GetNormalizedRange(addrIdx));
-        if (rodSensors[i].GetLongPress())
+        if (modeInt == 2)
         {
-            rodOscillators[i].IncrementLfoTarget();
+            for (size_t j = 0; j < currentPolyphony; j++)
+            {
+                fmSynths[j].HandleSensorUpdate(
+                    i, rotationSpeed, harmonic, waveforms[waveform], normalRange);
+            }
+        }
+        else
+        {
+            rodOscillators[i].SetRange(normalRange);
+            if (rodSensors[i].GetLongPress())
+            {
+                rodOscillators[i].IncrementLfoTarget();
+            }
         }
     }
 
@@ -189,18 +248,13 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
     {
         NextSamples(sig);
         // sig = overdrive.Process(sig);
-        // filt.Process(sig);
-        // sig = filt.Low()
+        filt.Process(sig);
+        sig = filt.Low();
         out[i] = out[i + 1] = sig * gain;
     }
 
-    // if (count >= 500)
-    // {
-    //     for (size_t i = 0; i < NUM_RODS; i++)
-    //     {
-    //         rodOscillators[i].Loop();
-    //     }
-    // }
+    // limiter
+    limiter.ProcessBlock(out, size, 1.f);
 }
 
 void TriggerNote(int note, int velocity)
@@ -221,11 +275,17 @@ void TriggerNote(int note, int velocity)
     {
         Voice *v = &voices[i];
         float noteFreq = mtof(v->GetNote());
+        fmSynths[i].SetCarrierFreq(noteFreq);
+        fmSynths[i].SetModulatorFreq(noteFreq * 2.f);
         for (size_t j = 0; j < NUM_RODS; j++)
         {
             rodOscillators[j].SetFundamentalFreq(noteFreq, i);
         }
     }
+    fm.SetFrequency(mtof(note));
+    // float fq = mtof(note);
+    // fmSynth.SetCarrierFreq(fq);
+    // fmSynth.SetModulatorFreq(fq * 2.f);
 
     /* Trigger ADSR */
     freeVoice->TriggerNote();
@@ -266,6 +326,8 @@ void HandleMidiMessage(MidiEvent m)
         if (DEBUG)
         {
             hw.PrintLine("Note ON:\t%d\t%d\t%d\r\n", p.channel, p.note, p.velocity);
+            // int mode = modeRawToMode(modeRaw);
+            // hw.PrintLine("Mode: %d\n", mode);
         }
 
         /* zero indexed */
@@ -342,30 +404,30 @@ void HandleMidiMessage(MidiEvent m)
         //     voiceHandler.SetRelease(normal * 5.f + 0.002f);
         //     break;
         /* Set Waveforms */
-        case 5:
-            rodSensors[0].SetWaveformIndex(p.value);
-            break;
-        case 6:
-            rodSensors[1].SetWaveformIndex(p.value);
-            break;
-        case 7:
-            rodSensors[2].SetWaveformIndex(p.value);
-            break;
-        case 8:
-            rodSensors[3].SetWaveformIndex(p.value);
-            break;
-        case 9:
-            rodSensors[0].SetEncoderVal(p.value);
-            break;
-        case 10:
-            rodSensors[1].SetEncoderVal(p.value);
-            break;
-        case 11:
-            rodSensors[2].SetEncoderVal(p.value);
-            break;
-        case 12:
-            rodSensors[3].SetEncoderVal(p.value);
-            break;
+        // case 5:
+        //     rodSensors[0].SetWaveformIndex(p.value);
+        //     break;
+        // case 6:
+        //     rodSensors[1].SetWaveformIndex(p.value);
+        //     break;
+        // case 7:
+        //     rodSensors[2].SetWaveformIndex(p.value);
+        //     break;
+        // case 8:
+        //     rodSensors[3].SetWaveformIndex(p.value);
+        //     break;
+        // case 9:
+        //     rodSensors[0].SetEncoderVal(p.value);
+        //     break;
+        // case 10:
+        //     rodSensors[1].SetEncoderVal(p.value);
+        //     break;
+        // case 11:
+        //     rodSensors[2].SetEncoderVal(p.value);
+        //     break;
+        // case 12:
+        //     rodSensors[3].SetEncoderVal(p.value);
+        //     break;
         default:
             break;
         }
@@ -385,14 +447,16 @@ int main(void)
     int count2 = 0;
 
     hw.Init();
+
     hw.SetAudioBlockSize(4);
 
     /* Serial log */
     if (DEBUG)
     {
-        hw.StartLog(true);
+        hw.StartLog();
     }
-    System::Delay(200);
+
+    System::Delay(500);
     if (DEBUG)
     {
         hw.PrintLine("HELLO");
@@ -400,10 +464,24 @@ int main(void)
 
     sample_rate = hw.AudioSampleRate();
 
+    /* FM Synth */
+    fm.Init(sample_rate);
+    fm.SetRatio(1.f);
+
+    // fmSynth.Init(sample_rate, &hw);
+
+    /* Limiter */
+    limiter.Init();
+
     // overdrive.Init();
 
     /* Polyphony Voices */
     voiceHandler.Init(sample_rate);
+
+    for (size_t i = 0; i < MAX_POLYPHONY; i++)
+    {
+        fmSynths[i].Init(sample_rate, &hw);
+    }
 
     /* Distance sensors */
     distanceSensorManager.Init(&hw);
@@ -418,12 +496,13 @@ int main(void)
     rodSensors[0].Init(1, hw.GetPin(PIN_BREAKBEAM_IN_1), hw.GetPin(PIN_ENC_1_A), hw.GetPin(PIN_ENC_1_B), hw.GetPin(PIN_ENC_1_BTN));
     rodSensors[1].Init(2, hw.GetPin(PIN_BREAKBEAM_IN_2), hw.GetPin(PIN_ENC_2_A), hw.GetPin(PIN_ENC_2_B), hw.GetPin(PIN_ENC_2_BTN));
     rodSensors[2].Init(3, hw.GetPin(PIN_BREAKBEAM_IN_3), hw.GetPin(PIN_ENC_3_A), hw.GetPin(PIN_ENC_3_B), hw.GetPin(PIN_ENC_3_BTN));
-    rodSensors[3].Init(4, hw.GetPin(PIN_BREAKBEAM_IN_4), hw.GetPin(PIN_ENC_4_A), hw.GetPin(PIN_ENC_4_B), hw.GetPin(PIN_ENC_4_BTN));
+    // rodSensors[3].Init(4, hw.GetPin(PIN_BREAKBEAM_IN_4), hw.GetPin(PIN_ENC_4_A), hw.GetPin(PIN_ENC_4_B), hw.GetPin(PIN_ENC_4_BTN));
 
-    // filt.Init(sample_rate);
+    filt.Init(sample_rate);
+    filt.SetFreq(15000);
 
     /* ADC Setup */
-    const int numAdcChannels = 5;
+    const int numAdcChannels = 6;
     AdcChannelConfig adcConfig[numAdcChannels];
 
     adcConfig[0].InitSingle(hw.GetPin(PIN_POT_GAIN));
@@ -433,21 +512,28 @@ int main(void)
     adcConfig[3].InitSingle(hw.GetPin(PIN_POT_SUSTAIN));
     adcConfig[4].InitSingle(hw.GetPin(PIN_POT_RELEASE));
 
+    adcConfig[5].InitSingle(hw.GetPin(PIN_MODE_SW));
+
     hw.adc.Init(adcConfig, numAdcChannels);
 
     hw.adc.Start();
 
+    System::Delay(500);
+
     /* MIDI */
     midi.Init(midi_config);
 
+    System::Delay(500);
     /* Start */
     hw.StartAudio(AudioCallback);
+
+    System::Delay(500);
     midi.StartReceive();
 
     if (!midiMode)
     {
         System::Delay(1500);
-        TriggerNote(50, 124);
+        TriggerNote(40, 124);
         TriggerNote(57, 124);
     }
 
@@ -466,6 +552,16 @@ int main(void)
         /* Distance Sensors are slow */
         if (count > 4000)
         {
+            for (size_t i = 0; i < NUM_RODS; i++)
+            {
+                float rotationSpeed = rodSensors[i].GetRotationSpeed();
+                // hw.PrintLine("Rotation Speed: %d", int(rotationSpeed * 100.f));
+                for (size_t j = 0; j < currentPolyphony; j++)
+                {
+                    fmSynths[j].HandleRotationSpeedUpdate(i, rotationSpeed);
+                }
+            }
+
             distanceSensorManager.UpdateRanges();
             // if (DEBUG)
             // {
@@ -488,6 +584,18 @@ int main(void)
             if (gain < 0.02f)
                 gain = 0.0f;
             // }
+
+            /* Mode Selector pot */
+            modeRaw = hw.adc.GetFloat(5);
+            int newModeInt = modeRawToMode(modeRaw, modeInt);
+            if (newModeInt != modeInt)
+            {
+                if (DEBUG)
+                {
+                    hw.PrintLine("Setting Mode: %d\n", newModeInt);
+                }
+                modeInt = newModeInt;
+            }
 
             /* ADSR KNOBS */
             k1 = hw.adc.GetFloat(1);
