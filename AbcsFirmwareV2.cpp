@@ -50,6 +50,7 @@
 #include "./RodSensors.h"
 #include "./VoiceManager.h"
 #include "./DistanceSensorManager.h"
+#include "./KnobManager.h"
 
 using namespace daisy;
 using namespace daisy::seed;
@@ -162,9 +163,9 @@ float modeRaw = 0.f;
 int modeInt = 0;
 // float prevModeRaw = 0.f;
 
-float k1, k2, k3, k4 = 0.f;
-float k1Prev, k2Prev, k3Prev, k4Prev = 0.f;
-// float attackPotVal, decayPotVal, sustainPotVal, releasePotVal = 1.f;
+/* Knob Management */
+KnobManager knobManager;
+int attackKnobId, decayKnobId, sustainKnobId, releaseKnobId;
 
 int adsrMode = 1;
 int midiMode = false;
@@ -356,6 +357,8 @@ void HandleMidiMessage(MidiEvent m)
                 rodOscillators[i].SetAmp(1);
             }
             midiMode = true;
+            // Reset knob values when switching to MIDI mode
+            knobManager.ResetAllValues();
         }
 
         NoteOnEvent p = m.AsNoteOn();
@@ -476,6 +479,54 @@ void HandleMidiMessage(MidiEvent m)
 
 /* =============================================================================== */
 
+void InitializeKnobManager()
+{
+    // Register MIDI mode callbacks (ADSR)
+    attackKnobId = knobManager.RegisterKnob([](float value, float delta)
+                                            {
+        if (midiMode) {
+            voiceHandler.SetAttack((value - 0.1f) * 5.f);
+        } else {
+            // Drone mode - control note 1 frequency
+            for (size_t i = 0; i < NUM_RODS; i++) {
+                rodOscillators[i].SetFundamentalFreq(potToFreq(value, 0, delta), 0);
+            }
+        } });
+
+    decayKnobId = knobManager.RegisterKnob([](float value, float delta)
+                                           {
+        if (midiMode) {
+            voiceHandler.SetDecay(value * 5.f);
+        } else {
+            // Drone mode - control note 2 frequency
+            for (size_t i = 0; i < NUM_RODS; i++) {
+                rodOscillators[i].SetFundamentalFreq(potToFreq(value, 1, delta), 1);
+            }
+        } });
+
+    sustainKnobId = knobManager.RegisterKnob([](float value, float delta)
+                                             {
+        if (midiMode) {
+            voiceHandler.SetSustain(value);
+        } else {
+            // Drone mode - control note 1 amplitude
+            for (size_t i = 0; i < NUM_RODS; i++) {
+                rodOscillators[i].SetAmp(value, 0);
+            }
+        } });
+
+    releaseKnobId = knobManager.RegisterKnob([](float value, float delta)
+                                             {
+        if (midiMode) {
+            voiceHandler.SetRelease(value * 5.f);
+        } else {
+            // Drone mode - control note 2 amplitude
+            for (size_t i = 0; i < NUM_RODS; i++) {
+                rodOscillators[i].SetAmp(value, 1);
+            }
+        } });
+}
+
 int main(void)
 {
     float sample_rate;
@@ -556,6 +607,9 @@ int main(void)
 
     System::Delay(500);
 
+    /* Initialize Knob Manager */
+    InitializeKnobManager();
+
     /* MIDI */
     midi.Init(midi_config);
 
@@ -635,71 +689,15 @@ int main(void)
                 modeInt = newModeInt;
             }
 
-            /* ADSR KNOBS */
-            k1 = hw.adc.GetFloat(1);
-            k2 = hw.adc.GetFloat(2);
-            k3 = hw.adc.GetFloat(3);
-            k4 = hw.adc.GetFloat(4);
+            /* ADSR KNOBS - using KnobManager */
+            float knobValues[4] = {
+                hw.adc.GetFloat(1), // Attack/Note1 Freq
+                hw.adc.GetFloat(2), // Decay/Note2 Freq
+                hw.adc.GetFloat(3), // Sustain/Note1 Amp
+                hw.adc.GetFloat(4)  // Release/Note2 Amp
+            };
 
-            if (midiMode)
-            {
-                if (abs(k1 - k1Prev) > KNOB_CHANGE_THRESH)
-                {
-                    voiceHandler.SetAttack((k1 - 0.1f) * 5.f);
-                    k1Prev = k1;
-                }
-                if (abs(k2 - k2Prev) > KNOB_CHANGE_THRESH)
-                {
-                    voiceHandler.SetDecay(k2 * 5.f);
-                    k2Prev = k2;
-                }
-                if (abs(k3 - k3Prev) > KNOB_CHANGE_THRESH)
-                {
-                    voiceHandler.SetSustain(k3);
-                    k3Prev = k3;
-                }
-                if (abs(k4 - k4Prev) > KNOB_CHANGE_THRESH)
-                {
-                    voiceHandler.SetRelease(k4 * 5.f);
-                    k4Prev = k4;
-                }
-            }
-
-            else
-            {
-                if (abs(k1 - k1Prev) > KNOB_CHANGE_THRESH)
-                {
-                    for (size_t i = 0; i < NUM_RODS; i++)
-                    {
-                        rodOscillators[i].SetFundamentalFreq(potToFreq(k1, 0, k1 - k1Prev), 0);
-                    }
-                    k1Prev = k1;
-                }
-                if (abs(k2 - k2Prev) > KNOB_CHANGE_THRESH)
-                {
-                    for (size_t i = 0; i < NUM_RODS; i++)
-                    {
-                        rodOscillators[i].SetFundamentalFreq(potToFreq(k2, 1, k2 - k2Prev), 1);
-                    }
-                    k2Prev = k2;
-                }
-                if (abs(k3 - k3Prev) > KNOB_CHANGE_THRESH)
-                {
-                    for (size_t i = 0; i < NUM_RODS; i++)
-                    {
-                        rodOscillators[i].SetAmp(k3, 0);
-                    }
-                    k3Prev = k3;
-                }
-                if (abs(k4 - k4Prev) > KNOB_CHANGE_THRESH)
-                {
-                    for (size_t i = 0; i < NUM_RODS; i++)
-                    {
-                        rodOscillators[i].SetAmp(k4, 1);
-                    }
-                    k4Prev = k4;
-                }
-            }
+            knobManager.UpdateAllKnobs(knobValues, 4);
             count2 = 0;
         }
         count2++;
