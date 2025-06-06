@@ -1,14 +1,42 @@
+/*
+    The Abacusynth is a hardware synthesizer inspired by the Abacus
+    It is a polyphonic synthesizer with 3 or 4 rods that each hold a spinner.
+    Each rod represents an oscillator set to a harmonic of the fundamental frequency.
+    So for the 3 rod version, each note has 3 oscillators.
+
+    Each rod has a rotary encoder that is set by default to select the harmonic of the fundamental frequency.
+    It can also be pressed as a button to change the waveform shape (sine, triangle, saw, square, noise).
+    Holding down the button toggles between tremolo and vibrato for the spinning effect.
+
+    The spinners' distance and rotation speed can be mapped to parameters of the synthesizer.
+    By default the rotation speed maps to either vibrato or tremolo, and the distance maps
+    to a low pass filter cutoff frequency.
+
+    The front panel has a mode selector switch that can be used to select the mode of the synthesizer.
+    It also has 5 pots
+    The synth starts in "drone mode" where two of the pots control two note voices, and the other control
+    the volume of the two voices.
+
+    When MIDI is received, the synth switches to "MIDI mode" where the pots control the ADSR and gain
+    for each incoming note.
+
+    The software runs on the daisy seed platform and handles all sensor inputs and audio processing
+
+    The original had no mode switch and was configured as an additive synth.
+    I'm currently working on the FM synth mode.
+ */
+
 #include "daisy_seed.h"
 #include "daisysp.h"
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
 
-#define DEBUG true
+#define DEBUG false
 
 #define MAX_POLYPHONY 4
 
-#define NUM_WAVEFORMS 4
+#define NUM_WAVEFORMS 5
 #define NUM_LFO_TARGETS 2
 #define LONG_PRESS_THRESHOLD 700
 #define NUM_RODS 3
@@ -28,10 +56,10 @@ using namespace daisy::seed;
 using namespace daisysp;
 
 /* Breakbeams */
-#define PIN_BREAKBEAM_IN_1 18
+#define PIN_BREAKBEAM_IN_1 16
 #define PIN_BREAKBEAM_IN_2 17
-#define PIN_BREAKBEAM_IN_3 16
-#define PIN_BREAKBEAM_IN_4 15
+#define PIN_BREAKBEAM_IN_3 18
+#define PIN_BREAKBEAM_IN_4 19
 
 /* Pots */
 #define PIN_POT_GAIN 19
@@ -84,6 +112,7 @@ uint8_t waveforms[NUM_WAVEFORMS] = {
     Oscillator::WAVE_POLYBLEP_TRI,
     Oscillator::WAVE_POLYBLEP_SAW,
     Oscillator::WAVE_POLYBLEP_SQUARE,
+    4 // Noise
 };
 
 DaisySeed hw;
@@ -218,7 +247,14 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
 
         rodOscillators[i].SetHarmonic(harmonic);
         rodOscillators[i].SetLfoFreq(rotationSpeed);
-        rodOscillators[i].SetOscWaveform(waveforms[waveform]);
+        if (waveform > 3)
+        {
+            rodOscillators[i].SetNoise(true);
+        }
+        else
+        {
+            rodOscillators[i].SetOscWaveform(waveforms[waveform]);
+        }
 
         /* TODO clean up */
         int addrIdx = i;
@@ -532,6 +568,7 @@ int main(void)
 
     if (!midiMode)
     {
+        // start drone mode
         System::Delay(1500);
         TriggerNote(40, 124);
         TriggerNote(57, 124);
@@ -555,6 +592,7 @@ int main(void)
             for (size_t i = 0; i < NUM_RODS; i++)
             {
                 float rotationSpeed = rodSensors[i].GetRotationSpeed();
+                // float rotationSpeed = 0.f;
                 // hw.PrintLine("Rotation Speed: %d", int(rotationSpeed * 100.f));
                 for (size_t j = 0; j < currentPolyphony; j++)
                 {

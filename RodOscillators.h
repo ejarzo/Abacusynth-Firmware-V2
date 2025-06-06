@@ -10,6 +10,7 @@ class RodOscillators
 {
 private:
     Oscillator oscillators[max_polyphony];
+    WhiteNoise noiseOscs[max_polyphony];
 
     /* Fundamental frequencies for each voice */
     float oscFreqs[max_polyphony];
@@ -19,7 +20,7 @@ private:
     float vibratoDepths[max_polyphony];
 
     Svf flt;
-    // Tone flt;
+    Svf noiseFlt; // Additional filter for noise mode
     Line gainLine;
     Line lfoDepthLine;
     Line lfoFreqLine;
@@ -44,6 +45,8 @@ private:
     uint8_t lfoDepthLineFinished;
     uint8_t lfoFreqLineFinished;
 
+    bool isNoise = false;
+
     /*
       Efficient LFO
       https://www.earlevel.com/main/2003/03/02/the-digital-state-variable-filter/
@@ -60,12 +63,16 @@ private:
             /* Vibrato depth is based on frequency */
             vibratoDepths[i] = fq * 0.015f;
             oscillators[i].SetFreq(fq);
+            if (isNoise)
+            {
+                noiseFlt.SetFreq(fq);
+            }
         }
     }
 
 public:
-    RodOscillators(){};
-    ~RodOscillators(){};
+    RodOscillators() {};
+    ~RodOscillators() {};
 
     void Init(float sample_rate)
     {
@@ -75,9 +82,13 @@ public:
             realFreqs[i] = 0.0f;
             oscillators[i].Init(sample_rate);
             oscillators[i].SetAmp(1.0f);
+
+            noiseOscs[i].Init();
+            noiseOscs[i].SetAmp(0.2f);
         }
 
         flt.Init(sample_rate);
+        noiseFlt.Init(sample_rate);
         gainLine.Init(sample_rate);
         lfoDepthLine.Init(sample_rate);
         lfoFreqLine.Init(sample_rate);
@@ -97,6 +108,10 @@ public:
 
         flt.SetFreq(filterCutoff);
         flt.SetRes(0.2f);
+
+        noiseFlt.SetFreq(440); // Default freq
+        noiseFlt.SetRes(0.8f); // High resonance for noise filter
+
         SetLfoTarget(1);
     }
 
@@ -145,12 +160,21 @@ public:
 
         for (size_t i = 0; i < currentPolyphony; i++)
         {
+            if (isNoise)
+            {
+                float noiseOut = noiseOscs[i].Process() * amps[i];
+                noiseFlt.Process(noiseOut);
+                sum += noiseFlt.Band(); // Use bandpass output for resonant noise
+                continue;
+            }
+
             float fq = realFreqs[i];
             if (pitchBend != 1.f)
             {
                 /* TODO: Pitch bend affects the harmonics differently */
                 fq *= pitchBend;
             }
+
             /* Vibrato */
             if (lfoTarget == 0)
             {
@@ -227,8 +251,14 @@ public:
         UpdateOscFreqs();
     }
 
+    void SetNoise(bool noise)
+    {
+        isNoise = noise;
+    }
+
     void SetOscWaveform(uint8_t wf)
     {
+        isNoise = false;
         if (waveform == wf)
             return;
 
