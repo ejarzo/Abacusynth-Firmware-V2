@@ -7,12 +7,13 @@ using namespace daisy;
 using namespace daisysp;
 
 // uint8_t rootNote = 50;
-#define NUM_NOTES 24
+#define NUM_NOTES 28
 
 int noteIndex1 = 10;
 int noteIndex2 = 15;
 
 uint8_t scale[NUM_NOTES] = {
+    26, 28, 30, 31, 33, 35, 36,
     38, 40, 42, 43, 45, 47, 48,
     50, 52, 54, 55, 57, 59, 61,
     62, 64, 66, 67, 69, 71, 73};
@@ -92,9 +93,9 @@ int getNoteInScale2(float val, bool goUp)
     {
         noteIndex2 = noteIndex2 - ceil(rand() % 3);
     }
-    if (noteIndex2 > NUM_NOTES - 2)
+    if (noteIndex2 > NUM_NOTES - 1) // Fixed: consistent with getNoteInScale1
     {
-        noteIndex2 = NUM_NOTES - 2;
+        noteIndex2 = NUM_NOTES - 1;
     }
     if (noteIndex2 < 0)
     {
