@@ -24,6 +24,7 @@ private:
     Line gainLine;
     Line lfoDepthLine;
     Line lfoFreqLine;
+    Line filterCutoffLine;
 
     float lfoFreq;
     float lfoDepth;
@@ -44,6 +45,7 @@ private:
     uint8_t gainLineFinished;
     uint8_t lfoDepthLineFinished;
     uint8_t lfoFreqLineFinished;
+    uint8_t filterCutoffLineFinished;
 
     bool isNoise = false;
 
@@ -92,6 +94,7 @@ public:
         gainLine.Init(sample_rate);
         lfoDepthLine.Init(sample_rate);
         lfoFreqLine.Init(sample_rate);
+        filterCutoffLine.Init(sample_rate);
 
         currentPolyphony = max_polyphony;
 
@@ -117,10 +120,8 @@ public:
 
     void Loop()
     {
-        /* TODO: confirm working */
-        filterCutoff = filterCutoff * 0.08 + prevFilterCutoff * 0.92;
-        flt.SetFreq(filterCutoff);
-        prevFilterCutoff = filterCutoff;
+        // Filter cutoff smoothing is now handled by Line object in Process()
+        // This function can be used for other periodic updates if needed
     }
 
     void SetCurrentPolyphony(size_t numVoices)
@@ -154,6 +155,11 @@ public:
         if (!lfoFreqLineFinished)
         {
             lfoFreq = lfoFreqLine.Process(&lfoFreqLineFinished);
+        }
+        if (!filterCutoffLineFinished)
+        {
+            filterCutoff = filterCutoffLine.Process(&filterCutoffLineFinished);
+            flt.SetFreq(filterCutoff);
         }
 
         float sum = 0.0f;
@@ -309,9 +315,8 @@ public:
 
     void SetFilterCutoff(float freq)
     {
-        /* TODO smooth? */
-        filterCutoff = freq;
-        flt.SetFreq(freq);
+        // Start smooth transition to new frequency over 0.1 seconds
+        filterCutoffLine.Start(filterCutoff, freq, 0.1f);
     }
 
     /* range from 0-1 */

@@ -115,8 +115,8 @@ private:
     }
 
 public:
-    RodSensors(){};
-    ~RodSensors(){};
+    RodSensors() {};
+    ~RodSensors() {};
     void Init(int initialHarmonic, dsy_gpio_pin pinBreakBeam, dsy_gpio_pin pinEnc1, dsy_gpio_pin pinEnc2, dsy_gpio_pin pinEncBtn)
     {
         encoderVal = initialHarmonic;
@@ -141,6 +141,7 @@ public:
 
     void SetEncoderVal(int newVal)
     {
+        // if newVal is 0, set to 10
         encoderVal = (newVal % 10 + 10) % 10;
     };
 

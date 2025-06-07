@@ -1,6 +1,8 @@
 #include "daisy_seed.h"
 #include "daisysp.h"
 #include <math.h>
+#include "Logger.h"
+#include "DJFilter.h"
 
 using namespace daisy;
 using namespace daisy::seed;
@@ -14,12 +16,24 @@ public:
     Line gainLine;
     Line lfoDepthLine;
     Line lfoFreqLine;
+    Line modulationIndexLine;
+    Line djFilterLine;    // Smooth DJ filter transitions
+    Line djResonanceLine; // Smooth resonance transitions
 
     float lfoFreq;
     float lfoDepth;
     float prevDepth;
     uint8_t lfoDepthLineFinished;
     uint8_t lfoFreqLineFinished;
+    uint8_t modulationIndexLineFinished;
+    uint8_t djFilterLineFinished;
+    uint8_t djResonanceLineFinished;
+
+    int ratioIndex; // Now the main ratio selector
+
+    // DJ filter change threshold
+    float prevDJFilterDistance;
+    static constexpr float djFilterThreshold = 0.01f; // Only update if change > 2%
 
     /*
         Efficient LFO
@@ -30,6 +44,8 @@ public:
 
     int lfoTarget = 1;
 
+    DJFilter djFilter; // DJ filter instance
+
     FMSynth() {}
     ~FMSynth() {}
 
@@ -38,47 +54,87 @@ public:
         // HW for debugging
         hw = _hw;
 
-        // Initialize both oscillators
-        carrier.Init(sample_rate);
-        modulator.Init(sample_rate);
+        LOG("FMSynth init");
 
-        // flt.Init(sample_rate);
-        // gainLine.Init(sample_rate);
-        lfoDepthLine.Init(sample_rate);
-        lfoFreqLine.Init(sample_rate);
+        // init oscillators
+        car_.Init(sample_rate);
+        mod_.Init(sample_rate);
 
-        // currentPolyphony = max_polyphony;
-
-        // gain = 1.0f;
-        lfoFreq = 0.0f;
+        // set some reasonable values
+        lfreq_ = 440.f;
+        lfoFreq = 0.0001f;
         lfoDepth = 0.0f;
         prevDepth = 0.0f;
-        // pitchBend = 1.0f;
+        // // pitchBend = 1.0f;
+        ratioIndex = 0;
+        SetFrequency(lfreq_);
 
-        // Set both oscillators to sine wave
-        carrier.SetWaveform(Oscillator::WAVE_SIN);
-        modulator.SetWaveform(Oscillator::WAVE_SIN);
+        car_.SetAmp(1.f);
+        mod_.SetAmp(1.f);
 
-        // Set initial frequencies
-        carrierBaseFreq = 220.0f; // A3 note
-        carrierFreq = carrierBaseFreq * carrierHarmonic;
-        modulatorFreq = 440.0f;   // A4 note, can be set to any value for different effects
-        modulationIndex = 500.0f; // Initial modulation index, adjust for more/less FM effect
-        carrierHarmonic = 1;
-        modulatorRatio1 = 2;
-        modulatorRatio2 = 3;
+        car_.SetWaveform(Oscillator::WAVE_SIN);
+        mod_.SetWaveform(Oscillator::WAVE_SIN);
 
-        // Apply initial settings
-        carrier.SetFreq(carrierFreq);
-        modulator.SetFreq(carrierFreq * modulatorRatio1);
+        idx_ = 0.01f;
+
+        // // flt.Init(sample_rate);
+        // // gainLine.Init(sample_rate);
+        lfoDepthLine.Init(sample_rate);
+        lfoFreqLine.Init(sample_rate);
+        modulationIndexLine.Init(sample_rate);
+        djFilterLine.Init(sample_rate);
+        djResonanceLine.Init(sample_rate);
+
+        // Initialize DJ filter
+        djFilter.Init(sample_rate);
+        djFilter.SetFilter(0.1f);    // Start in bypass position
+        djFilter.SetResonance(0.1f); // Moderate resonance
+
+        // Initialize DJ filter tracking
+        prevDJFilterDistance = 0.1f; // Start at center position
     }
 
     float Process()
     {
+        static constexpr float ratios[8] = {
+            0.5f, // subharmonic
+            1.0f, // unison
+            1.5f, // perfect fifth
+            2.0f, // octave
+            3.0f, // octave + fifth
+            4.0f, // two octaves
+            5.0f, // two octaves + major third
+            7.0f  // two octaves + minor seventh
+        };
+
         // iterate LFO
         sinZ = sinZ + lfoFreq * cosZ;
         cosZ = cosZ - lfoFreq * sinZ;
+        lfoDepth = lfoDepth * 0.05 + prevDepth * 0.95;
+        prevDepth = lfoDepth;
 
+        // Clamp ratioIndex to valid range
+        int idx = ratioIndex;
+        if (idx < 0)
+            idx = 0;
+        if (idx > 7)
+            idx = 7;
+        float ratio = ratios[idx];
+
+        // Only update frequencies if changed
+        if (lastRatio_ != ratio || lastFreq_ != freq_)
+        {
+            lastRatio_ = ratio;
+            lastFreq_ = freq_;
+            car_.SetFreq(lastFreq_);
+            mod_.SetFreq(lastFreq_ * lastRatio_);
+        }
+
+        // Smooth modulation index transitions
+        if (!modulationIndexLineFinished)
+        {
+            idx_ = modulationIndexLine.Process(&modulationIndexLineFinished);
+        }
         if (!lfoDepthLineFinished)
         {
             lfoDepth = lfoDepthLine.Process(&lfoDepthLineFinished);
@@ -87,30 +143,27 @@ public:
         {
             lfoFreq = lfoFreqLine.Process(&lfoFreqLineFinished);
         }
-
-        // if (true)
+        // if (!djFilterLineFinished)
         // {
-        //     float vibrato = lfoDepth * sinZ;
-        //     // fq += vibrato;
-        //     modulator.SetFreq(modulatorFreq + vibrato);
+        //     float filterPos = djFilterLine.Process(&djFilterLineFinished);
+        //     djFilter.SetFilter(filterPos);
+        // }
+        // if (!djResonanceLineFinished)
+        // {
+        //     float resonance = djResonanceLine.Process(&djResonanceLineFinished);
+        //     djFilter.SetResonance(resonance);
         // }
 
-        // Calculate the modulator's output
-        float modSignal = modulator.Process() * modulationIndex;
-        float sig = modSignal;
+        // Apply LFO to modulation index for subtle modulation depth variation, modulate both up and down
+        float lfoModulation = sinZ * lfoDepth * 0.2f; // 0.2f makes it subtle
+        float modulatedIdx = idx_ * (1.0f + lfoModulation);
 
-        /* Tremolo */
-        if (lfoTarget == 1)
-        {
-            float modSig = sinZ * 0.5F + 1.0F;
-            sig = sig * (1 - lfoDepth) + (sig * modSig) * lfoDepth;
-        }
+        float modval = mod_.Process();
+        car_.PhaseAdd(modval * modulatedIdx);
+        float fmOut = car_.Process();
 
-        // Apply the modulation to the carrier frequency
-        carrier.SetFreq((carrierFreq) + sig);
-
-        // Return the carrier's output
-        return carrier.Process();
+        // Apply DJ filter to the final output
+        return djFilter.Process(fmOut);
     }
 
     void SetLfoFreq(float freq)
@@ -121,84 +174,159 @@ public:
         lfoFreqLine.Start(lfoFreq, targetFreq, 0.1f);
     }
 
-    // Set the carrier frequency
-    void SetCarrierFreq(float freq)
+    void SetFrequency(float freq)
     {
-        carrierBaseFreq = freq;
-        UpdateFrequency();
+        freq_ = fabsf(freq);
     }
 
-    // Set the modulator frequency
+    void SetRatioIndex(int idx)
+    {
+        // Clamp to valid range
+        if (idx < 0)
+            idx = 0;
+        if (idx > 7)
+            idx = 7;
+        ratioIndex = idx;
+    }
+
+    int GetRatioIndex() const
+    {
+        return ratioIndex;
+    }
+
+    void SetIndex(float index)
+    {
+        float targetIndex = index * kIdxScalar;
+        // Start smooth transition to new modulation index over 0.1 seconds (like SetFilterCutoff)
+        modulationIndexLine.Start(idx_, targetIndex, 0.1f);
+    }
+
+    float GetIndex()
+    {
+        return idx_ * kIdxScalarRecip;
+    }
+
+    void Reset()
+    {
+        car_.Reset();
+        mod_.Reset();
+    }
+
+    // // Set the carrier frequency
+    void SetCarrierFreq(float freq)
+    {
+        SetFrequency(freq);
+    }
+
+    // // Set the modulator frequency
     void SetModulatorFreq(float freq)
     {
         // modulatorFreq = freq;
         // modulator.SetFreq(modulatorFreq);
     }
 
-    // Set the modulation index
-    void SetModulationIndex(float index)
-    {
-        modulationIndex = index;
-    }
+    // // Set the modulation index (like reference implementation)
+    // void SetModulationIndex(float index)
+    // {
+    //     modulationIndex = fclamp(index, 0.0f, 20.0f); // Reasonable range
+    // }
 
-    void SetCarrierWaveform(uint8_t wf)
-    {
-        carrier.SetWaveform(wf);
-    }
+    // void SetCarrierWaveform(uint8_t wf)
+    // {
+    //     carrier.SetWaveform(wf);
+    // }
 
     void SetModulatorWaveform(uint8_t wf)
     {
-        modulator.SetWaveform(wf);
+        // modulator.SetWaveform(wf);
     }
 
-    void UpdateFrequency()
+    /** Set DJ filter position with smooth transition
+     * @param position 0.0 = full lowpass, 0.5 = bypass, 1.0 = full highpass
+     */
+    void SetDJFilter(float position)
     {
-        carrierFreq = carrierBaseFreq * carrierHarmonic;
-        modulatorFreq = carrierFreq * modulatorRatio1;
-        modulator.SetFreq(modulatorFreq);
+        float targetPosition = fclamp(position, 0.0f, 1.0f);
+        // djFilterLine.Start(djFilter.GetFilter(), targetPosition, 0.1f);
+        djFilter.SetFilter(targetPosition);
     }
+
+    /** Set DJ filter resonance with smooth transition
+     * @param resonance 0.0 = no resonance, 1.0 = maximum resonance
+     */
+    void SetDJResonance(float resonance)
+    {
+        float targetResonance = fclamp(resonance, 0.0f, 1.0f);
+        djResonanceLine.Start(djFilter.GetResonance(), targetResonance, 0.1f);
+    }
+
+    /** Get current DJ filter position */
+    float GetDJFilter() const { return djFilter.GetFilter(); }
+
+    /** Get current DJ filter resonance */
+    float GetDJResonance() const { return djFilter.GetResonance(); }
+
+    /** Set DJ filter drive for additional character */
+    void SetDJDrive(float drive)
+    {
+        djFilter.SetDrive(drive);
+    }
+
+    // void UpdateFrequency()
+    // {
+    //     carrierFreq = carrierBaseFreq * carrierHarmonic;
+    //     modulatorFreq = carrierFreq * modulatorRatio1;
+    //     modulator.SetFreq(modulatorFreq); // Essential - this sets the modulator frequency!
+    // }
 
     void HandleRotationSpeedUpdate(int rodIndex, float rotationSpeed)
     {
-        hw->PrintLine("Rotation Speed: %d", int(rotationSpeed * 100.f));
-        if (rodIndex == 1)
-        {
-            SetLfoFreq(rotationSpeed);
-        }
+        // hw->PrintLine("Rotation Speed: %d", int(rotationSpeed * 100.f));
+        // if (rodIndex == 1)
+        // {
+        //     SetLfoFreq(rotationSpeed);
+        // }
     }
 
     void HandleSensorUpdate(int rodIndex, float rotationSpeed, int harmonic, uint8_t waveform, float distanceRangeNormal)
     {
         if (rodIndex == 0)
         {
-            // SetCarrierWaveform(waveform);
-            if (harmonic != carrierHarmonic)
+            // Only update DJ filter if distance has changed significantly
+            float distanceChange = fabsf(distanceRangeNormal - prevDJFilterDistance);
+            if (distanceChange > djFilterThreshold)
             {
-                carrierHarmonic = harmonic;
-                UpdateFrequency();
+                SetDJFilter(distanceRangeNormal);
+                prevDJFilterDistance = distanceRangeNormal;
             }
-            // SetLfoFreq(rotationSpeed);
+            // SetDJResonance(distanceRangeNormal);
         }
         if (rodIndex == 1)
         {
-            // float fq = mtof(voices[j].GetNote());
-            // rodOscillators[i].SetFundamentalFreq(fq, j);
-            // SetLfoFreq(rotationSpeed);
-            if (harmonic != modulatorRatio1)
+            SetLfoFreq(rotationSpeed);
+            SetRatioIndex(harmonic);
+            // Map 0-0.5 to 0-0.1, and 0.5-1 to 0.1-0.6 (nonlinear curve)
+            float idx;
+            if (distanceRangeNormal < 0.5f)
             {
-                modulatorRatio1 = harmonic;
-                modulatorFreq = carrierFreq * modulatorRatio1;
-                modulator.SetFreq(modulatorFreq);
+                idx = distanceRangeNormal * 0.2f; // 0-0.5 -> 0-0.1
             }
-            SetModulatorWaveform(waveform);
-            SetModulationIndex(distanceRangeNormal * 4000.f);
-            // SetModulatorFreq(440.f + rotationSpeed * 100.f);
-            SetModulatorFreq(harmonic * carrierFreq);
+            else
+            {
+                float t = (distanceRangeNormal - 0.5f) * 2.0f; // 0-0.5
+                idx = 0.1f + t * 0.5f;                         // 0.5-1 -> 0.1-0.6
+            }
+            SetIndex(idx);
         }
     }
 
 private:
-    Oscillator carrier, modulator;
-    float carrierBaseFreq, carrierFreq, modulatorFreq, modulationIndex;
-    int carrierHarmonic, modulatorRatio1, modulatorRatio2;
+    static constexpr float kIdxScalar = 0.1f;
+    static constexpr float kIdxScalarRecip = 1.f / kIdxScalar;
+
+    Oscillator mod_, car_;
+    float idx_;
+    float freq_, lfreq_;
+    float lastFreq_ = 0.0f;
+    float lastRatio_ = 0.0f;
 };

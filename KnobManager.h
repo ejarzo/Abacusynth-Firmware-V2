@@ -119,4 +119,16 @@ public:
             prevValues[i] = 0.0f;
         }
     }
+
+    // Initialize all knobs with current physical positions to avoid jumps
+    void InitializeAllKnobs(const float *values, int count)
+    {
+        int maxCount = (count < numKnobs) ? count : numKnobs;
+        for (int i = 0; i < maxCount; i++)
+        {
+            prevValues[i] = values[i];
+            // Call the callback with delta = 0 to set initial parameter values
+            knobConfigs[i].callback(values[i], 0.0f);
+        }
+    }
 };

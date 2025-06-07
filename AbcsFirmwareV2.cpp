@@ -32,7 +32,7 @@
 #include <math.h>
 #include <string.h>
 
-#define DEBUG false
+#define DEBUG true
 
 #define MAX_POLYPHONY 4
 
@@ -46,11 +46,15 @@
 
 #include "./utils.h"
 #include "./RodOscillators.h"
-#include "./FmSynth.h"
+#include "./FMSynth.h"
+#include "./FMSynth2.h"
 #include "./RodSensors.h"
 #include "./VoiceManager.h"
 #include "./DistanceSensorManager.h"
 #include "./KnobManager.h"
+#include "./Logger.h"
+
+// #include "./TTS.h" // text to speech for debugging
 
 using namespace daisy;
 using namespace daisy::seed;
@@ -120,15 +124,23 @@ DaisySeed hw;
 MidiUartHandler midi;
 MidiUartHandler::Config midi_config;
 
+// SAMTTS tts;
+
 /* Test filter */
 // Overdrive overdrive;
 
 /* FM Synth */
-Fm2 fm;
+// Fm2 fm;
 FMSynth fmSynth;
 
 /* polyphonic fm synths */
 FMSynth fmSynths[MAX_POLYPHONY];
+
+/* polyphonic fm synths v2 */
+// FMSynth2 fmSynths2[MAX_POLYPHONY];
+
+/* Amplitude controls for FM synths in drone mode */
+float fmAmp[2] = {1.0f, 1.0f};
 
 /* Limiter */
 Limiter limiter;
@@ -165,7 +177,7 @@ int modeInt = 0;
 
 /* Knob Management */
 KnobManager knobManager;
-int attackKnobId, decayKnobId, sustainKnobId, releaseKnobId;
+int gainKnobId, attackKnobId, decayKnobId, sustainKnobId, releaseKnobId;
 
 int adsrMode = 1;
 int midiMode = false;
@@ -188,6 +200,7 @@ void SetPolyphony(size_t newPolyphony)
 
 void NextSamples(float &sig)
 {
+
     float result = 0.0;
 
     /* Get amplitude envelopes from voices */
@@ -195,15 +208,6 @@ void NextSamples(float &sig)
     {
         Voice *v = &voices[i];
         amps[i] = v->Process();
-    }
-
-    /* FM Test Mode */
-    if (modeInt == 1)
-    {
-        float sig1 = rodOscillators[0].Process(amps);
-        float sig2 = rodOscillators[1].Process(amps);
-        float sig3 = rodOscillators[2].Process(amps);
-        sig = ((sig3 * sig2) + sig1) / 2;
     }
 
     /* FM V2 */
@@ -214,7 +218,13 @@ void NextSamples(float &sig)
         // sig = sig1;
         for (size_t i = 0; i < MAX_POLYPHONY; i++)
         {
-            result += fmSynths[i].Process() * amps[i];
+            float fmSignal = fmSynths[i].Process() * amps[i];
+            // Apply amplitude controls for drone mode
+            if (!midiMode && i < 2)
+            {
+                fmSignal *= fmAmp[i];
+            }
+            result += fmSignal;
             sig = result * .8f;
         }
     }
@@ -229,15 +239,20 @@ void NextSamples(float &sig)
             result += rodOscillators[i].Process(amps);
             sig = result / NUM_RODS;
         }
-        // result += rodOscillators[i].Process(amps);
-        // result *= rodOscillators[i].Process(amps);
     }
+
+    // debugging TTS
+    // if (tts.IsSpeaking())
+    // {
+    //     sig += tts.Process();
+    //     // return;
+    // }
 }
 
-int count = 0;
-void AudioCallback(AudioHandle::InterleavingInputBuffer in,
-                   AudioHandle::InterleavingOutputBuffer out,
-                   size_t size)
+/* =============================================================================== */
+/* SENSOR PROCESSING - Runs in main loop, not audio callback */
+
+void ProcessSensors()
 {
     for (size_t i = 0; i < NUM_RODS; i++)
     {
@@ -278,6 +293,16 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
             }
         }
     }
+}
+
+/* =============================================================================== */
+/* AUDIO CALLBACK - Keep this lean for performance */
+
+void AudioCallback(AudioHandle::InterleavingInputBuffer in,
+                   AudioHandle::InterleavingOutputBuffer out,
+                   size_t size)
+{
+    ProcessSensors();
 
     float sig;
     sig = 0.0f;
@@ -319,7 +344,7 @@ void TriggerNote(int note, int velocity)
             rodOscillators[j].SetFundamentalFreq(noteFreq, i);
         }
     }
-    fm.SetFrequency(mtof(note));
+    // fm.SetFrequency(mtof(note));
     // float fq = mtof(note);
     // fmSynth.SetCarrierFreq(fq);
     // fmSynth.SetModulatorFreq(fq * 2.f);
@@ -362,12 +387,7 @@ void HandleMidiMessage(MidiEvent m)
         }
 
         NoteOnEvent p = m.AsNoteOn();
-        if (DEBUG)
-        {
-            hw.PrintLine("Note ON:\t%d\t%d\t%d\r\n", p.channel, p.note, p.velocity);
-            // int mode = modeRawToMode(modeRaw);
-            // hw.PrintLine("Mode: %d\n", mode);
-        }
+        LOG_F("Note ON: Ch:%d Note:%d Vel:%d", p.channel, p.note, p.velocity);
 
         /* zero indexed */
         int channel = p.channel + 1;
@@ -413,11 +433,8 @@ void HandleMidiMessage(MidiEvent m)
     }
     case NoteOff:
     {
-        if (DEBUG)
-        {
-            hw.PrintLine("Note OFF:\t%d\t%d\t%d\r\n", m.channel, m.data[0], m.data[1]);
-        }
         NoteOffEvent p = m.AsNoteOff();
+        LOG_F("Note OFF: Ch:%d Note:%d Vel:%d", m.channel, m.data[0], m.data[1]);
         voiceHandler.OnNoteOff(p.note, p.velocity);
         break;
     }
@@ -481,11 +498,25 @@ void HandleMidiMessage(MidiEvent m)
 
 void InitializeKnobManager()
 {
+    // Register gain knob (always active)
+    gainKnobId = knobManager.RegisterKnob([](float value, float delta)
+                                          {
+        // Invert the knob and apply offset like the original code
+        float newGain = 1.f - value - 0.09f;
+        if (newGain < 0.02f)
+            newGain = 0.0f;
+        gain = newGain;
+        LOG_F("Gain: %.2f", gain); });
+
     // Register MIDI mode callbacks (ADSR)
     attackKnobId = knobManager.RegisterKnob([](float value, float delta)
                                             {
         if (midiMode) {
             voiceHandler.SetAttack((value - 0.1f) * 5.f);
+        } else if (modeInt == 2) {
+            // FM V2 mode - control carrier frequency for voice 0
+            float freq = potToFreq(value, 0, delta);
+            fmSynths[0].SetCarrierFreq(freq);
         } else {
             // Drone mode - control note 1 frequency
             for (size_t i = 0; i < NUM_RODS; i++) {
@@ -497,6 +528,12 @@ void InitializeKnobManager()
                                            {
         if (midiMode) {
             voiceHandler.SetDecay(value * 5.f);
+        } else if (modeInt == 2) {
+            // FM V2 mode - control carrier frequency for voice 1
+            float freq = potToFreq(value, 1, delta);
+            if (currentPolyphony > 1) {
+                fmSynths[1].SetCarrierFreq(freq);
+            }
         } else {
             // Drone mode - control note 2 frequency
             for (size_t i = 0; i < NUM_RODS; i++) {
@@ -508,6 +545,9 @@ void InitializeKnobManager()
                                              {
         if (midiMode) {
             voiceHandler.SetSustain(value);
+        } else if (modeInt == 2) {
+            // FM V2 mode - control amplitude for voice 0
+            fmAmp[0] = value;
         } else {
             // Drone mode - control note 1 amplitude
             for (size_t i = 0; i < NUM_RODS; i++) {
@@ -519,6 +559,9 @@ void InitializeKnobManager()
                                              {
         if (midiMode) {
             voiceHandler.SetRelease(value * 5.f);
+        } else if (modeInt == 2) {
+            // FM V2 mode - control amplitude for voice 1
+            fmAmp[1] = value;
         } else {
             // Drone mode - control note 2 amplitude
             for (size_t i = 0; i < NUM_RODS; i++) {
@@ -541,37 +584,31 @@ int main(void)
     if (DEBUG)
     {
         hw.StartLog();
-    }
+        System::Delay(500);
 
-    System::Delay(500);
-    if (DEBUG)
-    {
-        hw.PrintLine("HELLO");
+        // Initialize Logger
+        AbcsLogger::Init(&hw, DEBUG);
+        LOG("HELLO - System Starting");
     }
 
     sample_rate = hw.AudioSampleRate();
 
-    /* FM Synth */
-    fm.Init(sample_rate);
-    fm.SetRatio(1.f);
-
-    // fmSynth.Init(sample_rate, &hw);
+    /* Distance sensors */
+    distanceSensorManager.Init(&hw);
 
     /* Limiter */
     limiter.Init();
 
-    // overdrive.Init();
-
     /* Polyphony Voices */
     voiceHandler.Init(sample_rate);
 
+    LOG("Initializing FM Synths");
     for (size_t i = 0; i < MAX_POLYPHONY; i++)
     {
+        LOG_F("Initializing FM Synth %d", i);
         fmSynths[i].Init(sample_rate, &hw);
+        // fmSynths2[i].Init(sample_rate, &hw);
     }
-
-    /* Distance sensors */
-    distanceSensorManager.Init(&hw);
 
     /* Init Rod Oscillators */
     for (size_t i = 0; i < NUM_RODS; i++)
@@ -610,6 +647,19 @@ int main(void)
     /* Initialize Knob Manager */
     InitializeKnobManager();
 
+    /* Read initial knob values to avoid jumps on first movement */
+    System::Delay(100); // Give ADC time to settle
+    float initialKnobValues[5] = {
+        hw.adc.GetFloat(0), // Gain
+        hw.adc.GetFloat(1), // Attack/Note1 Freq
+        hw.adc.GetFloat(2), // Decay/Note2 Freq
+        hw.adc.GetFloat(3), // Sustain/Note1 Amp
+        hw.adc.GetFloat(4)  // Release/Note2 Amp
+    };
+
+    // Initialize all knob-controlled parameters with current physical positions
+    knobManager.InitializeAllKnobs(initialKnobValues, 5);
+
     /* MIDI */
     midi.Init(midi_config);
 
@@ -628,6 +678,11 @@ int main(void)
         TriggerNote(57, 124);
     }
 
+    // tts.Speak("hello");
+
+    // int count3 = 0;
+    int sensorUpdateCount = 0;
+
     for (;;)
     {
         /* MIDI */
@@ -640,17 +695,25 @@ int main(void)
         // Set the onboard LED
         // hw.SetLed(rodSensors[0].GetPulse());
 
-        /* Distance Sensors are slow */
-        if (count > 4000)
+        /* Process sensors at a reasonable rate (not every loop) */
+        // if (sensorUpdateCount > 100) // Adjust this value to control sensor update rate
+        // {
+        // sensorUpdateCount = 0;
+        // }
+        // sensorUpdateCount++;
+
+        /* Distance Sensors are slow - update even less frequently */
+        if (count > 2000)
         {
             for (size_t i = 0; i < NUM_RODS; i++)
             {
                 float rotationSpeed = rodSensors[i].GetRotationSpeed();
                 // float rotationSpeed = 0.f;
-                // hw.PrintLine("Rotation Speed: %d", int(rotationSpeed * 100.f));
+                // LOG_F("Rotation Speed: %d", int(rotationSpeed * 100.f));
                 for (size_t j = 0; j < currentPolyphony; j++)
                 {
                     fmSynths[j].HandleRotationSpeedUpdate(i, rotationSpeed);
+                    // fmSynths2[j].HandleRotationSpeedUpdate(i, rotationSpeed);
                 }
             }
 
@@ -660,7 +723,7 @@ int main(void)
             //     for (size_t i = 0; i < 4; i++)
             //     {
             //         float range = distanceSensorManager.GetNormalizedRange(i);
-            //         hw.PrintLine("%d", int(range * 100.f));
+            //         LOG_F("Range %d: %d", i, int(range * 100.f));
             //     }
             // }
             count = 0;
@@ -669,177 +732,27 @@ int main(void)
 
         if (count2 > 32)
         {
-            // if (abs(gain - prevGain) > KNOB_CHANGE_THRESH)
-            // {
-            /* TODO change to AnalogControl? */
-            gain = 1.f - hw.adc.GetFloat(0) - 0.09;
-            if (gain < 0.02f)
-                gain = 0.0f;
-            // }
-
             /* Mode Selector pot */
             modeRaw = hw.adc.GetFloat(5);
             int newModeInt = modeRawToMode(modeRaw, modeInt);
             if (newModeInt != modeInt)
             {
-                if (DEBUG)
-                {
-                    hw.PrintLine("Setting Mode: %d\n", newModeInt);
-                }
+                LOG_F("Setting Mode: %d", newModeInt);
                 modeInt = newModeInt;
             }
 
-            /* ADSR KNOBS - using KnobManager */
-            float knobValues[4] = {
+            /* ALL KNOBS - using KnobManager */
+            float knobValues[5] = {
+                hw.adc.GetFloat(0), // Gain
                 hw.adc.GetFloat(1), // Attack/Note1 Freq
                 hw.adc.GetFloat(2), // Decay/Note2 Freq
                 hw.adc.GetFloat(3), // Sustain/Note1 Amp
                 hw.adc.GetFloat(4)  // Release/Note2 Amp
             };
 
-            knobManager.UpdateAllKnobs(knobValues, 4);
+            knobManager.UpdateAllKnobs(knobValues, 5);
             count2 = 0;
         }
         count2++;
-
-        // if (abs(k1 - k1Prev) > KNOB_CHANGE_THRESH)
-        // {
-        //     if (midiMode)
-        //     {
-        //         voiceHandler.SetAttack((k1 - 0.1f) * 5.f);
-        //     }
-        //     else
-        //     {
-        //         int note = int(k1 * 80 + 20);
-        //         note = constrain(note, 10, 100);
-        //         float freq = mtof(note);
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetFundamentalFreq(freq, 0);
-        //         }
-        //     }
-        //     k1Prev = k1;
-        // }
-
-        // if (abs(k2 - k2Prev) > KNOB_CHANGE_THRESH)
-        // {
-        //     if (midiMode)
-        //     {
-        //         voiceHandler.SetDecay(k2 * 5.f);
-        //     }
-        //     else
-        //     {
-        //         int note = int(k1 * 80 + 20);
-        //         note = constrain(note, 10, 100);
-        //         float freq = mtof(note);
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetFundamentalFreq(freq, 1);
-        //         }
-        //     }
-        //     k2Prev = k2;
-        // }
-
-        // if (abs(k3 - k3Prev) > KNOB_CHANGE_THRESH)
-        // {
-        //     if (midiMode)
-        //     {
-        //         voiceHandler.SetSustain(k3);
-        //     }
-        //     else
-        //     {
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetAmp(k3, 0);
-        //         }
-        //     }
-        //     k3Prev = k3;
-        // }
-
-        // if (abs(k4 - k4Prev) > KNOB_CHANGE_THRESH)
-        // {
-        //     if (midiMode)
-        //     {
-        //         voiceHandler.SetRelease(k4 * 5.f);
-        //     }
-        //     else
-        //     {
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetAmp(k4, 1);
-        //         }
-        //     }
-        //     k4Prev = k4;
-        // }
-
-        // if (midiMode)
-        // {
-        //     float newAttackVal = hw.adc.GetFloat(1);
-        //     if (abs(newAttackVal - attackPotVal) > 0.03f)
-        //     {
-        //         // newAttackVal = sqrt(newAttackVal - .1f);
-        //         newAttackVal = newAttackVal - 0.1f;
-        //         attackPotVal = newAttackVal;
-        //         voiceHandler.SetAttack(newAttackVal * 5.f);
-        //     }
-
-        //     float newDecayVal = hw.adc.GetFloat(2);
-        //     if (abs(newDecayVal - decayPotVal) > 0.03f)
-        //     {
-        //         decayPotVal = newDecayVal;
-        //         voiceHandler.SetDecay(newDecayVal * 5.f);
-        //     }
-
-        //     float newSustainVal = hw.adc.GetFloat(3);
-        //     if (abs(newSustainVal - sustainPotVal) > 0.03f)
-        //     {
-        //         sustainPotVal = newSustainVal;
-        //         voiceHandler.SetSustain(newSustainVal);
-        //     }
-
-        //     float newReleaseVal = hw.adc.GetFloat(4);
-        //     if (abs(newReleaseVal - releasePotVal) > 0.03f)
-        //     {
-        //         releasePotVal = newReleaseVal;
-        //         voiceHandler.SetRelease(newReleaseVal * 5.f);
-        //     }
-        // }
-        // else
-        // {
-        //     float newAttackVal = hw.adc.GetFloat(1);
-        //     if (abs(newAttackVal - attackPotVal) > 0.03f)
-        //     {
-        //         float freq = mtof(int(newAttackVal * 80 + 20));
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetFundamentalFreq(freq, 0);
-        //         }
-        //     }
-        //     float newDecayVal = hw.adc.GetFloat(2);
-        //     if (abs(newDecayVal - sustainPotVal) > 0.03f)
-        //     {
-        //         float freq = mtof(int(newDecayVal * 80 + 20));
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetFundamentalFreq(freq, 1);
-        //         }
-        //     }
-        //     float newSustainVal = hw.adc.GetFloat(3);
-        //     if (abs(newSustainVal - sustainPotVal) > 0.03f)
-        //     {
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetAmp(newSustainVal, 0);
-        //         }
-        //     }
-        //     float newReleaseVal = hw.adc.GetFloat(4);
-        //     if (abs(newReleaseVal - sustainPotVal) > 0.03f)
-        //     {
-        //         for (size_t i = 0; i < NUM_RODS; i++)
-        //         {
-        //             rodOscillators[i].SetAmp(newReleaseVal, 1);
-        //         }
-        //     }
-        // }
     }
 }
