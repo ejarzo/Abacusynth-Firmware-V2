@@ -44,16 +44,15 @@
 #define MIN_RANGE 10.f
 #define MAX_RANGE 120.f
 
+// Include utils.h first since RodOscillators.h needs functions from it
 #include "./utils.h"
 #include "./RodOscillators.h"
 #include "./FMSynth.h"
 #include "./FMSynth2.h"
-#include "./RodSensors.h"
 #include "./VoiceManager.h"
-#include "./DistanceSensorManager.h"
-#include "./KnobManager.h"
 #include "./Logger.h"
 #include "./MidiManager.h"
+#include "./HardwareManager.h"
 
 // #include "./TTS.h" // text to speech for debugging
 
@@ -61,48 +60,15 @@ using namespace daisy;
 using namespace daisy::seed;
 using namespace daisysp;
 
-/* Breakbeams */
-#define PIN_BREAKBEAM_IN_1 16
-#define PIN_BREAKBEAM_IN_2 17
-#define PIN_BREAKBEAM_IN_3 18
-#define PIN_BREAKBEAM_IN_4 19
-
-/* Pots */
-#define PIN_POT_GAIN 19
-
-#define PIN_POT_ATTACK 20
-#define PIN_POT_DECAY 21
-#define PIN_POT_SUSTAIN 22
-#define PIN_POT_RELEASE 23
-
-/* Distance Sensors */
+/* Distance Sensors (used elsewhere, not in HardwareManager) */
 #define TCA_IDX_1 0
 #define TCA_IDX_2 1
 #define TCA_IDX_3 4
 #define TCA_IDX_4 3
 
-/* Encoders */
-#define PIN_ENC_1_A 0
-#define PIN_ENC_1_B 1
-#define PIN_ENC_1_BTN 2
-
-#define PIN_ENC_2_A 3
-#define PIN_ENC_2_B 4
-#define PIN_ENC_2_BTN 5
-
-#define PIN_ENC_3_A 6
-#define PIN_ENC_3_B 7
-#define PIN_ENC_3_BTN 8
-
-#define PIN_ENC_4_A 25
-#define PIN_ENC_4_B 26
-#define PIN_ENC_4_BTN 27
-
 #define KNOB_CHANGE_THRESH 0.03f
 
-// Mode selector switch
-#define NUM_MODES 8
-#define PIN_MODE_SW 28
+// Note: Pin definitions are now in HardwareManager.h
 
 /* Which multiplexer input maps to which rod */
 // uint8_t tcaIndexMap[NUM_RODS] = {
@@ -162,25 +128,15 @@ float amps[MAX_POLYPHONY];
 /* DSP for each rod */
 static RodOscillators<MAX_POLYPHONY> rodOscillators[NUM_RODS];
 
-/* Sensor parsing for each rod */
-static RodSensors rodSensors[NUM_RODS];
-
-/* Managing the I2C multiplexer for the distance sensors */
-DistanceSensorManager distanceSensorManager;
+/* Hardware Manager */
+HardwareManager hardwareManager;
 
 /* Gain */
 AnalogControl gainPot;
 float gain = 1.f;
 float prevGain = 1.f;
 
-/* Mode Switch */
-AnalogControl modeSwitch;
-float modeRaw = 0.f;
-int modeInt = 0;
-// float prevModeRaw = 0.f;
-
-/* Knob Management */
-KnobManager knobManager;
+/* Knob IDs for callbacks */
 int gainKnobId, attackKnobId, decayKnobId, sustainKnobId, releaseKnobId;
 
 int adsrMode = 1;
@@ -214,6 +170,7 @@ void NextSamples(float &sig)
     }
 
     /* FM V2 */
+    int modeInt = hardwareManager.GetMode();
     if (modeInt == 2)
     {
         // float sig1 = fm.Process();
@@ -257,43 +214,31 @@ void NextSamples(float &sig)
 
 void ProcessSensors()
 {
+    // Get current hardware state
+    const HardwareState &hwState = hardwareManager.GetState();
+    int modeInt = hwState.mode;
+
     for (size_t i = 0; i < NUM_RODS; i++)
     {
-        rodSensors[i].Process();
-        float rotationSpeed = rodSensors[i].GetRotationSpeed();
-        int harmonic = rodSensors[i].GetEncoderVal();
-        int waveform = rodSensors[i].GetWaveformIndex();
+        const RodState &rodState = hwState.rods[i];
 
-        rodOscillators[i].SetHarmonic(harmonic);
-        rodOscillators[i].SetLfoFreq(rotationSpeed);
-        if (waveform > 3)
-        {
-            rodOscillators[i].SetNoise(true);
-        }
-        else
-        {
-            rodOscillators[i].SetOscWaveform(waveforms[waveform]);
-        }
-
-        /* TODO clean up */
-        int addrIdx = i;
-        float normalRange = distanceSensorManager.GetNormalizedRange(addrIdx);
+        // Encoder value and encoder button state are now handled via callbacks in HardwareManager
+        // Only update continuous values here
+        rodOscillators[i].SetLfoFreq(rodState.rotationSpeed);
 
         if (modeInt == 2)
         {
             for (size_t j = 0; j < currentPolyphony; j++)
             {
                 fmSynths[j].HandleSensorUpdate(
-                    i, rotationSpeed, harmonic, waveforms[waveform], normalRange);
+                    i, rodState.rotationSpeed, rodState.encoderValue,
+                    waveforms[rodState.encoderButtonState], rodState.normalizedRange);
             }
         }
         else
         {
-            rodOscillators[i].SetRange(normalRange);
-            if (rodSensors[i].GetLongPress())
-            {
-                rodOscillators[i].IncrementLfoTarget();
-            }
+            rodOscillators[i].SetRange(rodState.normalizedRange);
+            // Long press is now handled via callback in HardwareManager
         }
     }
 }
@@ -471,7 +416,7 @@ void HandleModeChange(bool isMidiMode)
             rodOscillators[i].SetAmp(1);
         }
         // Reset knob values when switching to MIDI mode
-        knobManager.ResetAllValues();
+        hardwareManager.GetKnobManager()->ResetAllValues();
     }
 }
 
@@ -480,8 +425,8 @@ void HandleModeChange(bool isMidiMode)
 void InitializeKnobManager()
 {
     // Register gain knob (always active)
-    gainKnobId = knobManager.RegisterKnob([](float value, float delta)
-                                          {
+    gainKnobId = hardwareManager.RegisterKnob([](float value, float delta)
+                                              {
         // Invert the knob and apply offset like the original code
         float newGain = 1.f - value - 0.09f;
         if (newGain < 0.02f)
@@ -490,8 +435,9 @@ void InitializeKnobManager()
         LOG_F("Gain: %.2f", gain); });
 
     // Register MIDI mode callbacks (ADSR)
-    attackKnobId = knobManager.RegisterKnob([](float value, float delta)
-                                            {
+    attackKnobId = hardwareManager.RegisterKnob([](float value, float delta)
+                                                {
+        int modeInt = hardwareManager.GetMode();
         if (midiManager.IsMidiMode()) {
             voiceHandler.SetAttack((value - 0.1f) * 5.f);
         } else if (modeInt == 2) {
@@ -505,8 +451,9 @@ void InitializeKnobManager()
             }
         } });
 
-    decayKnobId = knobManager.RegisterKnob([](float value, float delta)
-                                           {
+    decayKnobId = hardwareManager.RegisterKnob([](float value, float delta)
+                                               {
+        int modeInt = hardwareManager.GetMode();
         if (midiManager.IsMidiMode()) {
             voiceHandler.SetDecay(value * 5.f);
         } else if (modeInt == 2) {
@@ -522,8 +469,9 @@ void InitializeKnobManager()
             }
         } });
 
-    sustainKnobId = knobManager.RegisterKnob([](float value, float delta)
-                                             {
+    sustainKnobId = hardwareManager.RegisterKnob([](float value, float delta)
+                                                 {
+        int modeInt = hardwareManager.GetMode();
         if (midiManager.IsMidiMode()) {
             voiceHandler.SetSustain(value);
         } else if (modeInt == 2) {
@@ -536,8 +484,9 @@ void InitializeKnobManager()
             }
         } });
 
-    releaseKnobId = knobManager.RegisterKnob([](float value, float delta)
-                                             {
+    releaseKnobId = hardwareManager.RegisterKnob([](float value, float delta)
+                                                 {
+        int modeInt = hardwareManager.GetMode();
         if (midiManager.IsMidiMode()) {
             voiceHandler.SetRelease(value * 5.f);
         } else if (modeInt == 2) {
@@ -555,7 +504,6 @@ int main(void)
 {
     float sample_rate;
     int count = 0;
-    int count2 = 0;
 
     hw.Init();
 
@@ -574,8 +522,8 @@ int main(void)
 
     sample_rate = hw.AudioSampleRate();
 
-    /* Distance sensors */
-    distanceSensorManager.Init(&hw);
+    /* Initialize Hardware Manager (handles all hardware: rods, sensors, knobs, mode switch) */
+    hardwareManager.Init(&hw);
 
     /* Limiter */
     limiter.Init();
@@ -597,49 +545,68 @@ int main(void)
         rodOscillators[i].Init(sample_rate);
     }
 
-    /* Rod Sensors */
-    rodSensors[0].Init(1, hw.GetPin(PIN_BREAKBEAM_IN_1), hw.GetPin(PIN_ENC_1_A), hw.GetPin(PIN_ENC_1_B), hw.GetPin(PIN_ENC_1_BTN));
-    rodSensors[1].Init(2, hw.GetPin(PIN_BREAKBEAM_IN_2), hw.GetPin(PIN_ENC_2_A), hw.GetPin(PIN_ENC_2_B), hw.GetPin(PIN_ENC_2_BTN));
-    rodSensors[2].Init(3, hw.GetPin(PIN_BREAKBEAM_IN_3), hw.GetPin(PIN_ENC_3_A), hw.GetPin(PIN_ENC_3_B), hw.GetPin(PIN_ENC_3_BTN));
-    // rodSensors[3].Init(4, hw.GetPin(PIN_BREAKBEAM_IN_4), hw.GetPin(PIN_ENC_4_A), hw.GetPin(PIN_ENC_4_B), hw.GetPin(PIN_ENC_4_BTN));
-
     filt.Init(sample_rate);
     filt.SetFreq(11000);
 
-    /* ADC Setup */
-    const int numAdcChannels = 6;
-    AdcChannelConfig adcConfig[numAdcChannels];
-
-    adcConfig[0].InitSingle(hw.GetPin(PIN_POT_GAIN));
-
-    adcConfig[1].InitSingle(hw.GetPin(PIN_POT_ATTACK));
-    adcConfig[2].InitSingle(hw.GetPin(PIN_POT_DECAY));
-    adcConfig[3].InitSingle(hw.GetPin(PIN_POT_SUSTAIN));
-    adcConfig[4].InitSingle(hw.GetPin(PIN_POT_RELEASE));
-
-    adcConfig[5].InitSingle(hw.GetPin(PIN_MODE_SW));
-
-    hw.adc.Init(adcConfig, numAdcChannels);
-
-    hw.adc.Start();
-
     System::Delay(500);
 
-    /* Initialize Knob Manager */
+    /* Initialize Knob Manager callbacks */
     InitializeKnobManager();
 
-    /* Read initial knob values to avoid jumps on first movement */
-    System::Delay(100); // Give ADC time to settle
-    float initialKnobValues[5] = {
-        hw.adc.GetFloat(0), // Gain
-        hw.adc.GetFloat(1), // Attack/Note1 Freq
-        hw.adc.GetFloat(2), // Decay/Note2 Freq
-        hw.adc.GetFloat(3), // Sustain/Note1 Amp
-        hw.adc.GetFloat(4)  // Release/Note2 Amp
-    };
+    /* Set up hardware event callbacks */
+    hardwareManager.SetLongPressCallback([](size_t rodIndex)
+                                         {
+        // Only handle long press in additive mode (not FM mode)
+        int modeInt = hardwareManager.GetMode();
+        if (modeInt != 2)
+        {
+            rodOscillators[rodIndex].IncrementLfoTarget();
+        } });
 
-    // Initialize all knob-controlled parameters with current physical positions
-    knobManager.InitializeAllKnobs(initialKnobValues, 5);
+    hardwareManager.SetEncoderValueChangeCallback([](size_t rodIndex, int encoderValue)
+                                                  {
+        // Map encoder value to harmonic for audio processing
+        rodOscillators[rodIndex].SetHarmonic(encoderValue);
+        
+        // Also update FM synths if in FM mode
+        int modeInt = hardwareManager.GetMode();
+        if (modeInt == 2)
+        {
+            for (size_t j = 0; j < currentPolyphony; j++)
+            {
+                const HardwareState &hwState = hardwareManager.GetState();
+                const RodState &rodState = hwState.rods[rodIndex];
+                fmSynths[j].HandleSensorUpdate(
+                    rodIndex, rodState.rotationSpeed, encoderValue,
+                    waveforms[rodState.encoderButtonState], rodState.normalizedRange);
+            }
+        } });
+
+    hardwareManager.SetEncoderButtonChangeCallback([](size_t rodIndex, int encoderButtonState)
+                                                   {
+        // Map encoder button state to waveform for audio processing
+        if (encoderButtonState > 3)
+        {
+            rodOscillators[rodIndex].SetNoise(true);
+        }
+        else
+        {
+            rodOscillators[rodIndex].SetOscWaveform(waveforms[encoderButtonState]);
+        }
+        
+        // Also update FM synths if in FM mode
+        int modeInt = hardwareManager.GetMode();
+        if (modeInt == 2)
+        {
+            for (size_t j = 0; j < currentPolyphony; j++)
+            {
+                const HardwareState &hwState = hardwareManager.GetState();
+                const RodState &rodState = hwState.rods[rodIndex];
+                fmSynths[j].HandleSensorUpdate(
+                    rodIndex, rodState.rotationSpeed, rodState.encoderValue,
+                    waveforms[encoderButtonState], rodState.normalizedRange);
+            }
+        } });
 
     /* Initialize MIDI and Drone Manager */
     midiManager.Init(&midi, midi_config);
@@ -663,75 +630,28 @@ int main(void)
 
     // tts.Speak("hello");
 
-    // int count3 = 0;
-    int sensorUpdateCount = 0;
-
     for (;;)
     {
         /* MIDI */
         midiManager.ProcessMidi();
 
-        // Set the onboard LED
-        // hw.SetLed(rodSensors[0].GetPulse());
+        /* Process hardware (updates sensors, knobs, mode switch) */
+        hardwareManager.Process();
 
-        /* Process sensors at a reasonable rate (not every loop) */
-        // if (sensorUpdateCount > 100) // Adjust this value to control sensor update rate
-        // {
-        // sensorUpdateCount = 0;
-        // }
-        // sensorUpdateCount++;
-
-        /* Distance Sensors are slow - update even less frequently */
+        /* Update FM synths with rotation speed (periodic, not every loop) */
         if (count > 2000)
         {
+            const HardwareState &hwState = hardwareManager.GetState();
             for (size_t i = 0; i < NUM_RODS; i++)
             {
-                float rotationSpeed = rodSensors[i].GetRotationSpeed();
-                // float rotationSpeed = 0.f;
-                // LOG_F("Rotation Speed: %d", int(rotationSpeed * 100.f));
+                float rotationSpeed = hwState.rods[i].rotationSpeed;
                 for (size_t j = 0; j < currentPolyphony; j++)
                 {
                     fmSynths[j].HandleRotationSpeedUpdate(i, rotationSpeed);
-                    // fmSynths2[j].HandleRotationSpeedUpdate(i, rotationSpeed);
                 }
             }
-
-            distanceSensorManager.UpdateRanges();
-            // if (DEBUG)
-            // {
-            //     for (size_t i = 0; i < 4; i++)
-            //     {
-            //         float range = distanceSensorManager.GetNormalizedRange(i);
-            //         LOG_F("Range %d: %d", i, int(range * 100.f));
-            //     }
-            // }
             count = 0;
         }
         count++;
-
-        if (count2 > 32)
-        {
-            /* Mode Selector pot */
-            modeRaw = hw.adc.GetFloat(5);
-            int newModeInt = modeRawToMode(modeRaw, modeInt);
-            if (newModeInt != modeInt)
-            {
-                LOG_F("Setting Mode: %d", newModeInt);
-                modeInt = newModeInt;
-            }
-
-            /* ALL KNOBS - using KnobManager */
-            float knobValues[5] = {
-                hw.adc.GetFloat(0), // Gain
-                hw.adc.GetFloat(1), // Attack/Note1 Freq
-                hw.adc.GetFloat(2), // Decay/Note2 Freq
-                hw.adc.GetFloat(3), // Sustain/Note1 Amp
-                hw.adc.GetFloat(4)  // Release/Note2 Amp
-            };
-
-            knobManager.UpdateAllKnobs(knobValues, 5);
-            count2 = 0;
-        }
-        count2++;
     }
 }
