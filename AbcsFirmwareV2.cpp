@@ -32,7 +32,7 @@
 #include <math.h>
 #include <string.h>
 
-#define DEBUG true
+#define DEBUG false
 
 #define MAX_POLYPHONY 4
 
@@ -53,6 +53,7 @@
 #include "./DistanceSensorManager.h"
 #include "./KnobManager.h"
 #include "./Logger.h"
+#include "./MidiManager.h"
 
 // #include "./TTS.h" // text to speech for debugging
 
@@ -124,6 +125,9 @@ DaisySeed hw;
 MidiUartHandler midi;
 MidiUartHandler::Config midi_config;
 
+/* MIDI and Drone Mode Manager */
+MidiManager midiManager;
+
 // SAMTTS tts;
 
 /* Test filter */
@@ -180,7 +184,6 @@ KnobManager knobManager;
 int gainKnobId, attackKnobId, decayKnobId, sustainKnobId, releaseKnobId;
 
 int adsrMode = 1;
-int midiMode = false;
 
 size_t currentPolyphony = MAX_POLYPHONY;
 
@@ -220,7 +223,7 @@ void NextSamples(float &sig)
         {
             float fmSignal = fmSynths[i].Process() * amps[i];
             // Apply amplitude controls for drone mode
-            if (!midiMode && i < 2)
+            if (!midiManager.IsMidiMode() && i < 2)
             {
                 fmSignal *= fmAmp[i];
             }
@@ -310,13 +313,13 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
     {
         NextSamples(sig);
         // sig = overdrive.Process(sig);
-        filt.Process(sig);
-        sig = filt.Low();
-        out[i] = out[i + 1] = sig * gain;
+        // filt.Process(sig);
+        // sig = filt.Low();
+        out[i] = out[i + 1] = sig * gain * 0.3f;
     }
 
     // limiter
-    limiter.ProcessBlock(out, size, 1.f);
+    // limiter.ProcessBlock(out, size, 0.3f);
 }
 
 void TriggerNote(int note, int velocity)
@@ -353,144 +356,122 @@ void TriggerNote(int note, int velocity)
     freeVoice->TriggerNote();
 }
 
-void HandleMidiMessage(MidiEvent m)
+/* =============================================================================== */
+/* MIDI Event Handlers - Called by MidiManager */
+
+void HandleMidiNoteOn(int note, int velocity, int channel)
 {
-    switch (m.type)
+    LOG_F("Note ON: Ch:%d Note:%d Vel:%d", channel - 1, note, velocity);
+
+    /* "Hack" to set ADSR based on MIDI channel */
+    // if (adsrMode != channel)
+    // {
+    //     adsrMode = channel;
+    //     switch (adsrMode)
+    //     {
+    //     case 2:
+    //         voiceHandler.setADSR(3.f, 2.f, 0.3f, 3.f);
+    //         SetPolyphony(MAX_POLYPHONY);
+    //         break;
+    //     case 3:
+    //         voiceHandler.setADSR(0.005f, 9.f, 0.1f, 2.f);
+    //         SetPolyphony(MAX_POLYPHONY);
+    //         break;
+    //     case 4:
+    //         voiceHandler.setADSR(0.001f, 0.1f, 0.4f, 0.4f);
+    //         SetPolyphony(1);
+    //         break;
+    //     case 5:
+    //         voiceHandler.setADSR(0.003f, 0.3f, 0.1f, 0.5f);
+    //         SetPolyphony(MAX_POLYPHONY);
+    //         break;
+
+    //     default:
+    //         voiceHandler.setADSR(0.06f, 0.1f, 0.6f, 0.2f);
+    //         SetPolyphony(MAX_POLYPHONY);
+    //         break;
+    //     }
+    // }
+
+    TriggerNote(note, velocity);
+}
+
+void HandleMidiNoteOff(int note, int velocity)
+{
+    LOG_F("Note OFF: Note:%d Vel:%d", note, velocity);
+    voiceHandler.OnNoteOff(note, velocity);
+}
+
+void HandleMidiPitchBend(float multiplier)
+{
+    for (size_t j = 0; j < NUM_RODS; j++)
     {
-    case PitchBend:
-    {
-        PitchBendEvent p = m.AsPitchBend();
-        float divider = p.value > 0 ? 8191.f : 8192.f;
-        float semiTones = 1.f;
-        float fqPerSemiTone = semiTones / 12.f;
-        float percent = p.value / divider;
-        float fqMultiplier = pow(2.f, percent * fqPerSemiTone);
-        for (size_t j = 0; j < NUM_RODS; j++)
-        {
-            rodOscillators[j].SetPitchBend(fqMultiplier);
-        }
-        break;
+        rodOscillators[j].SetPitchBend(multiplier);
     }
-    case NoteOn:
+}
+
+void HandleMidiControlChange(int control_number, int value)
+{
+    /* TODO: update with pitch bend */
+    // float normal = ((float)value / 127.0f);
+
+    switch (control_number)
     {
-        /* Cancels drone when midi key is pressed */
-        if (!midiMode)
-        {
-            voiceHandler.FreeAllVoices();
-            for (size_t i = 0; i < NUM_RODS; i++)
-            {
-                rodOscillators[i].SetAmp(1);
-            }
-            midiMode = true;
-            // Reset knob values when switching to MIDI mode
-            knobManager.ResetAllValues();
-        }
-
-        NoteOnEvent p = m.AsNoteOn();
-        LOG_F("Note ON: Ch:%d Note:%d Vel:%d", p.channel, p.note, p.velocity);
-
-        /* zero indexed */
-        int channel = p.channel + 1;
-
-        /* TODO: move to voice manager, get polyphony from voice manager */
-
-        /* "Hack" to set ADSR based on MIDI channel */
-        if (adsrMode != channel)
-        {
-            adsrMode = channel;
-            switch (adsrMode)
-            {
-            case 2:
-                voiceHandler.setADSR(3.f, 2.f, 0.3f, 3.f);
-                SetPolyphony(MAX_POLYPHONY);
-                break;
-            case 3:
-                voiceHandler.setADSR(0.005f, 9.f, 0.1f, 2.f);
-                SetPolyphony(MAX_POLYPHONY);
-                break;
-            case 4:
-                voiceHandler.setADSR(0.001f, 0.1f, 0.4f, 0.4f);
-                SetPolyphony(1);
-                break;
-            case 5:
-                voiceHandler.setADSR(0.003f, 0.3f, 0.1f, 0.5f);
-                SetPolyphony(MAX_POLYPHONY);
-                break;
-
-            default:
-                voiceHandler.setADSR(0.06f, 0.1f, 0.6f, 0.2f);
-                SetPolyphony(MAX_POLYPHONY);
-                break;
-            }
-        }
-
-        /* Note on could have 0 velocity? */
-        if (m.data[1] == 0)
-            return;
-
-        TriggerNote(p.note, p.velocity);
-        break;
-    }
-    case NoteOff:
-    {
-        NoteOffEvent p = m.AsNoteOff();
-        LOG_F("Note OFF: Ch:%d Note:%d Vel:%d", m.channel, m.data[0], m.data[1]);
-        voiceHandler.OnNoteOff(p.note, p.velocity);
-        break;
-    }
-    case ControlChange:
-    {
-        /* TODO: update with pitch bend */
-        ControlChangeEvent p = m.AsControlChange();
-        // float normal = ((float)p.value / 127.0f);
-
-        switch (p.control_number)
-        {
-        /* Set ADSR */
-        // case 1:
-        //     voiceHandler.SetAttack(normal * 5.f + 0.002f);
-        //     break;
-        // case 2:
-        //     voiceHandler.SetDecay(normal * 5.f + 0.05f);
-        //     break;
-        // case 3:
-        //     voiceHandler.SetSustain(normal);
-        //     break;
-        // case 4:
-        //     voiceHandler.SetRelease(normal * 5.f + 0.002f);
-        //     break;
-        /* Set Waveforms */
-        // case 5:
-        //     rodSensors[0].SetWaveformIndex(p.value);
-        //     break;
-        // case 6:
-        //     rodSensors[1].SetWaveformIndex(p.value);
-        //     break;
-        // case 7:
-        //     rodSensors[2].SetWaveformIndex(p.value);
-        //     break;
-        // case 8:
-        //     rodSensors[3].SetWaveformIndex(p.value);
-        //     break;
-        // case 9:
-        //     rodSensors[0].SetEncoderVal(p.value);
-        //     break;
-        // case 10:
-        //     rodSensors[1].SetEncoderVal(p.value);
-        //     break;
-        // case 11:
-        //     rodSensors[2].SetEncoderVal(p.value);
-        //     break;
-        // case 12:
-        //     rodSensors[3].SetEncoderVal(p.value);
-        //     break;
-        default:
-            break;
-        }
-        break;
-    }
+    /* Set ADSR */
+    // case 1:
+    //     voiceHandler.SetAttack(normal * 5.f + 0.002f);
+    //     break;
+    // case 2:
+    //     voiceHandler.SetDecay(normal * 5.f + 0.05f);
+    //     break;
+    // case 3:
+    //     voiceHandler.SetSustain(normal);
+    //     break;
+    // case 4:
+    //     voiceHandler.SetRelease(normal * 5.f + 0.002f);
+    //     break;
+    /* Set Waveforms */
+    // case 5:
+    //     rodSensors[0].SetWaveformIndex(value);
+    //     break;
+    // case 6:
+    //     rodSensors[1].SetWaveformIndex(value);
+    //     break;
+    // case 7:
+    //     rodSensors[2].SetWaveformIndex(value);
+    //     break;
+    // case 8:
+    //     rodSensors[3].SetWaveformIndex(value);
+    //     break;
+    // case 9:
+    //     rodSensors[0].SetEncoderVal(value);
+    //     break;
+    // case 10:
+    //     rodSensors[1].SetEncoderVal(value);
+    //     break;
+    // case 11:
+    //     rodSensors[2].SetEncoderVal(value);
+    //     break;
+    // case 12:
+    //     rodSensors[3].SetEncoderVal(value);
+    //     break;
     default:
         break;
+    }
+}
+
+void HandleModeChange(bool isMidiMode)
+{
+    if (isMidiMode)
+    {
+        /* Cancels drone when midi key is pressed */
+        voiceHandler.FreeAllVoices();
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            rodOscillators[i].SetAmp(1);
+        }
+        // Reset knob values when switching to MIDI mode
+        knobManager.ResetAllValues();
     }
 }
 
@@ -511,7 +492,7 @@ void InitializeKnobManager()
     // Register MIDI mode callbacks (ADSR)
     attackKnobId = knobManager.RegisterKnob([](float value, float delta)
                                             {
-        if (midiMode) {
+        if (midiManager.IsMidiMode()) {
             voiceHandler.SetAttack((value - 0.1f) * 5.f);
         } else if (modeInt == 2) {
             // FM V2 mode - control carrier frequency for voice 0
@@ -526,7 +507,7 @@ void InitializeKnobManager()
 
     decayKnobId = knobManager.RegisterKnob([](float value, float delta)
                                            {
-        if (midiMode) {
+        if (midiManager.IsMidiMode()) {
             voiceHandler.SetDecay(value * 5.f);
         } else if (modeInt == 2) {
             // FM V2 mode - control carrier frequency for voice 1
@@ -543,7 +524,7 @@ void InitializeKnobManager()
 
     sustainKnobId = knobManager.RegisterKnob([](float value, float delta)
                                              {
-        if (midiMode) {
+        if (midiManager.IsMidiMode()) {
             voiceHandler.SetSustain(value);
         } else if (modeInt == 2) {
             // FM V2 mode - control amplitude for voice 0
@@ -557,7 +538,7 @@ void InitializeKnobManager()
 
     releaseKnobId = knobManager.RegisterKnob([](float value, float delta)
                                              {
-        if (midiMode) {
+        if (midiManager.IsMidiMode()) {
             voiceHandler.SetRelease(value * 5.f);
         } else if (modeInt == 2) {
             // FM V2 mode - control amplitude for voice 1
@@ -578,7 +559,7 @@ int main(void)
 
     hw.Init();
 
-    hw.SetAudioBlockSize(4);
+    hw.SetAudioBlockSize(128);
 
     /* Serial log */
     if (DEBUG)
@@ -623,7 +604,7 @@ int main(void)
     // rodSensors[3].Init(4, hw.GetPin(PIN_BREAKBEAM_IN_4), hw.GetPin(PIN_ENC_4_A), hw.GetPin(PIN_ENC_4_B), hw.GetPin(PIN_ENC_4_BTN));
 
     filt.Init(sample_rate);
-    filt.SetFreq(15000);
+    filt.SetFreq(11000);
 
     /* ADC Setup */
     const int numAdcChannels = 6;
@@ -660,23 +641,25 @@ int main(void)
     // Initialize all knob-controlled parameters with current physical positions
     knobManager.InitializeAllKnobs(initialKnobValues, 5);
 
-    /* MIDI */
-    midi.Init(midi_config);
+    /* Initialize MIDI and Drone Manager */
+    midiManager.Init(&midi, midi_config);
+    midiManager.SetTriggerNoteCallback(TriggerNote);
+    midiManager.SetNoteOnCallback(HandleMidiNoteOn);
+    midiManager.SetNoteOffCallback(HandleMidiNoteOff);
+    midiManager.SetPitchBendCallback(HandleMidiPitchBend);
+    midiManager.SetControlChangeCallback(HandleMidiControlChange);
+    midiManager.SetModeChangeCallback(HandleModeChange);
 
     System::Delay(500);
     /* Start */
     hw.StartAudio(AudioCallback);
 
     System::Delay(500);
-    midi.StartReceive();
+    midiManager.StartReceive();
 
-    if (!midiMode)
-    {
-        // start drone mode
-        System::Delay(1500);
-        TriggerNote(40, 124);
-        TriggerNote(57, 124);
-    }
+    // Start drone mode (will be active until first MIDI note on)
+    System::Delay(1500);
+    midiManager.StartDroneMode();
 
     // tts.Speak("hello");
 
@@ -686,11 +669,7 @@ int main(void)
     for (;;)
     {
         /* MIDI */
-        midi.Listen();
-        if (midi.HasEvents())
-        {
-            HandleMidiMessage(midi.PopEvent());
-        }
+        midiManager.ProcessMidi();
 
         // Set the onboard LED
         // hw.SetLed(rodSensors[0].GetPulse());
