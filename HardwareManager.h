@@ -69,6 +69,7 @@ struct RodState
     float rotationSpeed;
     int encoderValue;       // Value from rotary encoder
     int encoderButtonState; // State from encoder button (maps to waveform)
+    int heldEncoderValue;   // Encoder value when button is held (maps to detune)
     bool longPress;
     float normalizedRange;
 };
@@ -88,6 +89,8 @@ public:
     using LongPressCallback = std::function<void(size_t rodIndex)>;
     using EncoderButtonChangeCallback = std::function<void(size_t rodIndex, int encoderButtonState)>;
     using EncoderValueChangeCallback = std::function<void(size_t rodIndex, int encoderValue)>;
+    using HeldEncoderValueChangeCallback = std::function<void(size_t rodIndex, int heldEncoderValue)>;
+    using EncoderButtonReleaseCallback = std::function<void(size_t rodIndex, bool heldEncoderValueChanged)>;
 
 private:
     DaisySeed *hw_;
@@ -101,12 +104,26 @@ private:
     LongPressCallback longPressCallback_;
     EncoderButtonChangeCallback encoderButtonChangeCallback_;
     EncoderValueChangeCallback encoderValueChangeCallback_;
+    HeldEncoderValueChangeCallback heldEncoderValueChangeCallback_;
+    EncoderButtonReleaseCallback encoderButtonReleaseCallback_;
 
     // Track previous states to detect changes
     bool prevLongPressState_[NUM_RODS];
     int prevEncoderButtonState_[NUM_RODS];
     int prevEncoderValue_[NUM_RODS];
+    int prevHeldEncoderValue_[NUM_RODS];
+
+    // Track encoder button hold state for held encoder value changes
+    bool encoderButtonHeld_[NUM_RODS];           // Is encoder button currently held?
+    int encoderValueWhenPressed_[NUM_RODS];      // Encoder value when button was first pressed
+    int heldEncoderAccumulatedValue_[NUM_RODS];  // Accumulated encoder value for detune (no rollover)
+    bool heldEncoderValueChanged_[NUM_RODS];     // Did held encoder value change while button was held?
+    bool longPressThresholdCrossed_[NUM_RODS];   // Did we cross the long press threshold while held?
+    float heldEncoderValueChangeTime_[NUM_RODS]; // Timestamp when held encoder value last changed (for cooldown)
+    bool suppressButtonStateChange_[NUM_RODS];   // Suppress encoder button state change callback after release with held value change
+
     static constexpr int LONG_PRESS_THRESHOLD_MS = 700;
+    static constexpr float HELD_ENCODER_COOLDOWN_MS = 200.0f; // Cooldown period after held encoder value changes
 
     // Update counters for periodic updates
     int distanceSensorUpdateCounter_;
@@ -121,10 +138,18 @@ public:
         // Initialize state
         for (size_t i = 0; i < NUM_RODS; i++)
         {
-            state_.rods[i] = {0.0f, 0, 0, false, 0.0f};
+            state_.rods[i] = {0.0f, 0, 0, 0, false, 0.0f};
             prevLongPressState_[i] = false;
             prevEncoderButtonState_[i] = -1; // Initialize to invalid value to trigger first update
             prevEncoderValue_[i] = -1;       // Initialize to invalid value to trigger first update
+            prevHeldEncoderValue_[i] = -1;
+            encoderButtonHeld_[i] = false;
+            encoderValueWhenPressed_[i] = -1;
+            heldEncoderAccumulatedValue_[i] = 0;
+            heldEncoderValueChanged_[i] = false;
+            longPressThresholdCrossed_[i] = false;
+            heldEncoderValueChangeTime_[i] = 0.0f;
+            suppressButtonStateChange_[i] = false;
         }
         for (size_t i = 0; i < NUM_KNOBS; i++)
         {
@@ -214,6 +239,16 @@ public:
         encoderValueChangeCallback_ = callback;
     }
 
+    void SetHeldEncoderValueChangeCallback(HeldEncoderValueChangeCallback callback)
+    {
+        heldEncoderValueChangeCallback_ = callback;
+    }
+
+    void SetEncoderButtonReleaseCallback(EncoderButtonReleaseCallback callback)
+    {
+        encoderButtonReleaseCallback_ = callback;
+    }
+
     // Process hardware updates (call this in main loop)
     void Process()
     {
@@ -225,38 +260,185 @@ public:
             // Get current values
             int currentEncoderValue = rodSensors_[i].GetEncoderVal();
             int currentEncoderButtonState = rodSensors_[i].GetWaveformIndex();
-            bool currentLongPress = rodSensors_[i].GetPressTime() > LONG_PRESS_THRESHOLD_MS;
+            float pressTime = rodSensors_[i].GetPressTime();
+            bool encoderButtonCurrentlyHeld = pressTime > 0; // Button is held if press time > 0
+            bool currentLongPress = pressTime > LONG_PRESS_THRESHOLD_MS;
 
-            // Check for encoder value change
-            if (currentEncoderValue != prevEncoderValue_[i])
+            // Detect encoder button press (rising edge)
+            if (!encoderButtonHeld_[i] && encoderButtonCurrentlyHeld)
             {
-                prevEncoderValue_[i] = currentEncoderValue;
-                if (encoderValueChangeCallback_)
+                // Button just pressed - store encoder value and reset flags
+                // Only allow button press if held encoder value hasn't changed (to cancel accidental presses)
+                if (!heldEncoderValueChanged_[i])
                 {
-                    encoderValueChangeCallback_(i, currentEncoderValue);
+                    encoderButtonHeld_[i] = true;
+                    encoderValueWhenPressed_[i] = currentEncoderValue;
+                    heldEncoderAccumulatedValue_[i] = 0; // Reset accumulated value when button is pressed
+                    heldEncoderValueChanged_[i] = false;
+                    longPressThresholdCrossed_[i] = false;
+                    // Initialize held encoder value to 0 (center, no detune)
+                    state_.rods[i].heldEncoderValue = 0;
+                    prevHeldEncoderValue_[i] = currentEncoderValue;
                 }
             }
 
-            // Check for encoder button state change
+            // Track if long press threshold is crossed while button is held
+            if (encoderButtonHeld_[i] && currentLongPress && !longPressThresholdCrossed_[i])
+            {
+                longPressThresholdCrossed_[i] = true;
+            }
+
+            // Detect encoder button release (falling edge)
+            if (encoderButtonHeld_[i] && !encoderButtonCurrentlyHeld)
+            {
+                // Button just released
+                encoderButtonHeld_[i] = false;
+
+                // Sync prevEncoderValue_ to current encoder value so normal tracking resumes correctly
+                // This prevents jumps when encoder is rotated after release
+                prevEncoderValue_[i] = currentEncoderValue;
+
+                // If held encoder value changed, suppress button state change callback
+                if (heldEncoderValueChanged_[i])
+                {
+                    suppressButtonStateChange_[i] = true;
+                }
+
+                // Check if long press should fire (only if threshold was crossed AND held encoder value didn't change)
+                if (longPressThresholdCrossed_[i] && !heldEncoderValueChanged_[i])
+                {
+                    // Long press without held encoder change - fire callback
+                    if (longPressCallback_)
+                    {
+                        longPressCallback_(i);
+                    }
+                }
+
+                // Fire button release callback (for resetting detune if no held encoder value change)
+                if (encoderButtonReleaseCallback_)
+                {
+                    encoderButtonReleaseCallback_(i, heldEncoderValueChanged_[i]);
+                }
+
+                // Reset tracking (but keep heldEncoderValueChanged_ until cooldown expires)
+                encoderValueWhenPressed_[i] = -1;
+                longPressThresholdCrossed_[i] = false;
+                // Note: heldEncoderValueChanged_ is reset after cooldown period expires
+            }
+
+            // Check for encoder value change
+            // If button is held, don't update prevEncoderValue_ to prevent jumps when released
+            if (encoderButtonHeld_[i] || encoderButtonCurrentlyHeld)
+            {
+                // Button is held - track encoder changes for held encoder value only
+                // Don't update prevEncoderValue_ so normal encoder tracking resumes correctly on release
+                if (currentEncoderValue != prevEncoderValue_[i])
+                {
+                    int encoderDelta = currentEncoderValue - prevEncoderValue_[i];
+
+                    // Handle wrap-around: encoder wraps 0-9, so delta could be large
+                    // Normalize delta to -1, 0, or 1 (or handle wrap-around)
+                    if (encoderDelta > 5)
+                    {
+                        encoderDelta -= 10; // Wrapped from high to low (e.g., 9 -> 0)
+                    }
+                    else if (encoderDelta < -5)
+                    {
+                        encoderDelta += 10; // Wrapped from low to high (e.g., 0 -> 9)
+                    }
+
+                    // Accumulate encoder changes (no clamping - application layer handles bounds)
+                    if (encoderDelta != 0)
+                    {
+                        heldEncoderAccumulatedValue_[i] += encoderDelta;
+
+                        // Mark that held encoder value changed and cancel long press
+                        heldEncoderValueChanged_[i] = true;
+                        heldEncoderValueChangeTime_[i] = System::GetNow() * 1000.0f; // Store timestamp in ms
+                        state_.rods[i].heldEncoderValue = heldEncoderAccumulatedValue_[i];
+
+                        // Fire held encoder value change callback
+                        if (heldEncoderValueChangeCallback_)
+                        {
+                            heldEncoderValueChangeCallback_(i, heldEncoderAccumulatedValue_[i]);
+                        }
+                    }
+
+                    // Update prevEncoderValue_ to current to prevent re-triggering, but this won't affect
+                    // normal encoder tracking since we're in held mode
+                    prevEncoderValue_[i] = currentEncoderValue;
+                }
+                // Don't fire normal encoder value change callback when button is held
+            }
+            else
+            {
+                // Normal encoder value change (button not held)
+                if (currentEncoderValue != prevEncoderValue_[i])
+                {
+                    prevEncoderValue_[i] = currentEncoderValue;
+
+                    // Check if cooldown period has expired
+                    float currentTime = System::GetNow() * 1000.0f;
+                    float timeSinceHeldChange = currentTime - heldEncoderValueChangeTime_[i];
+                    bool cooldownActive = heldEncoderValueChanged_[i] &&
+                                          (timeSinceHeldChange < HELD_ENCODER_COOLDOWN_MS);
+
+                    if (!cooldownActive)
+                    {
+                        // Cooldown expired - reset flag and allow normal callbacks
+                        if (heldEncoderValueChanged_[i])
+                        {
+                            heldEncoderValueChanged_[i] = false;
+                            heldEncoderValueChangeTime_[i] = 0.0f;
+                        }
+
+                        if (encoderValueChangeCallback_)
+                        {
+                            encoderValueChangeCallback_(i, currentEncoderValue);
+                        }
+                    }
+                    // During cooldown, skip normal encoder value change callback
+                }
+            }
+
+            // Check for encoder button state change (waveform)
             if (currentEncoderButtonState != prevEncoderButtonState_[i])
             {
                 prevEncoderButtonState_[i] = currentEncoderButtonState;
-                if (encoderButtonChangeCallback_)
-                {
-                    encoderButtonChangeCallback_(i, currentEncoderButtonState);
-                }
-            }
 
-            // Check for long press rising edge
-            if (!prevLongPressState_[i] && currentLongPress)
-            {
-                // Rising edge detected - call callback if set
-                if (longPressCallback_)
+                // Check if we should suppress this callback (button released after held encoder value change)
+                if (suppressButtonStateChange_[i])
                 {
-                    longPressCallback_(i);
+                    // Suppress callback - button was released after held encoder value changed
+                    // Reset suppression flag after cooldown expires
+                    float currentTime = System::GetNow() * 1000.0f;
+                    float timeSinceHeldChange = currentTime - heldEncoderValueChangeTime_[i];
+                    if (timeSinceHeldChange >= HELD_ENCODER_COOLDOWN_MS)
+                    {
+                        suppressButtonStateChange_[i] = false;
+                        heldEncoderValueChanged_[i] = false;
+                        heldEncoderValueChangeTime_[i] = 0.0f;
+                    }
+                    // Skip callback during suppression period
+                }
+                else
+                {
+                    // Check if cooldown period is active (disable callback during cooldown)
+                    float currentTime = System::GetNow() * 1000.0f;
+                    float timeSinceHeldChange = currentTime - heldEncoderValueChangeTime_[i];
+                    bool cooldownActive = heldEncoderValueChanged_[i] &&
+                                          (timeSinceHeldChange < HELD_ENCODER_COOLDOWN_MS);
+
+                    if (!cooldownActive)
+                    {
+                        if (encoderButtonChangeCallback_)
+                        {
+                            encoderButtonChangeCallback_(i, currentEncoderButtonState);
+                        }
+                    }
+                    // During cooldown, skip encoder button state change callback
                 }
             }
-            prevLongPressState_[i] = currentLongPress;
 
             // Update state
             state_.rods[i].rotationSpeed = rodSensors_[i].GetRotationSpeed();

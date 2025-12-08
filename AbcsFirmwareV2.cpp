@@ -554,9 +554,15 @@ int main(void)
     InitializeKnobManager();
 
     /* Set up hardware event callbacks */
+    hardwareManager.SetEncoderButtonReleaseCallback([](size_t rodIndex, bool heldEncoderValueChanged)
+                                                    {
+                                                        // Button release callback - no detune reset here anymore
+                                                        // Detune is reset when normal encoder value changes instead
+                                                    });
+
     hardwareManager.SetLongPressCallback([](size_t rodIndex)
                                          {
-        // Only handle long press in additive mode (not FM mode)
+        // Long press fired - only handle long press in additive mode (not FM mode)
         int modeInt = hardwareManager.GetMode();
         if (modeInt != 2)
         {
@@ -565,6 +571,9 @@ int main(void)
 
     hardwareManager.SetEncoderValueChangeCallback([](size_t rodIndex, int encoderValue)
                                                   {
+        // Reset detune when normal encoder value changes
+        rodOscillators[rodIndex].SetDetune(0.0f);
+        
         // Map encoder value to harmonic for audio processing
         rodOscillators[rodIndex].SetHarmonic(encoderValue);
         
@@ -581,6 +590,19 @@ int main(void)
                     waveforms[rodState.encoderButtonState], rodState.normalizedRange);
             }
         } });
+
+    hardwareManager.SetHeldEncoderValueChangeCallback([](size_t rodIndex, int heldEncoderValue)
+                                                      {
+        // Map held encoder value to detune parameter (in cents)
+        // Each encoder step = 1 cent of detune
+        // Clamp to range: -100 to +100 cents (equivalent to -1 to +1 semitone)
+        const int DETUNE_MIN_CENTS = -100;
+        const int DETUNE_MAX_CENTS = 100;
+        int clampedValue = heldEncoderValue;
+        if (clampedValue < DETUNE_MIN_CENTS) clampedValue = DETUNE_MIN_CENTS;
+        if (clampedValue > DETUNE_MAX_CENTS) clampedValue = DETUNE_MAX_CENTS;
+        float detuneCents = static_cast<float>(clampedValue);
+        rodOscillators[rodIndex].SetDetune(detuneCents); });
 
     hardwareManager.SetEncoderButtonChangeCallback([](size_t rodIndex, int encoderButtonState)
                                                    {

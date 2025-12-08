@@ -41,6 +41,7 @@ private:
 
     float pitchBend;
     float vibratoDepth;
+    float detune; // Detune amount in cents (from held encoder value, 100 cents = 1 semitone)
     float gain;
     uint8_t gainLineFinished;
     uint8_t lfoDepthLineFinished;
@@ -78,6 +79,7 @@ public:
 
     void Init(float sample_rate)
     {
+        detune = 0.0f; // Initialize detune to zero
         for (size_t i = 0; i < max_polyphony; i++)
         {
             oscFreqs[i] = 0.0f;
@@ -181,6 +183,12 @@ public:
                 fq *= pitchBend;
             }
 
+            // Apply detune (in cents: 100 cents = 1 semitone)
+            if (detune != 0.0f)
+            {
+                fq *= powf(2.0f, detune / 1200.0f);
+            }
+
             /* Vibrato */
             if (lfoTarget == 0)
             {
@@ -188,7 +196,7 @@ public:
                 fq += vibrato;
                 oscillators[i].SetFreq(fq + vibrato);
             }
-            else if (pitchBend != 1.f)
+            else if (pitchBend != 1.f || detune != 0.0f)
             {
                 oscillators[i].SetFreq(fq);
             }
@@ -239,6 +247,11 @@ public:
     void SetPitchBend(float fq)
     {
         pitchBend = fq;
+    }
+
+    void SetDetune(float cents)
+    {
+        detune = cents;
     }
 
     void IncrementLfoTarget()
