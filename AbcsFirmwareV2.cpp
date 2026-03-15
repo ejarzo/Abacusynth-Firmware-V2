@@ -466,7 +466,7 @@ int main(void)
         }
 
         /* Periodic preset update (for expensive operations like rotation speed) */
-        if (count > 2000)
+        if (count > 1000)
         {
             const HardwareState &hwState = hardwareManager.GetState();
             currentPreset->PeriodicUpdate(hwState, currentPolyphony);

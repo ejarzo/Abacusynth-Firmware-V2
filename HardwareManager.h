@@ -282,10 +282,15 @@ public:
                 }
             }
 
-            // Track if long press threshold is crossed while button is held
+            // Fire long press as soon as threshold is crossed (while still held),
+            // but only if the encoder wasn't rotated during the hold
             if (encoderButtonHeld_[i] && currentLongPress && !longPressThresholdCrossed_[i])
             {
                 longPressThresholdCrossed_[i] = true;
+                if (!heldEncoderValueChanged_[i] && longPressCallback_)
+                {
+                    longPressCallback_(i);
+                }
             }
 
             // Detect encoder button release (falling edge)
@@ -302,16 +307,6 @@ public:
                 if (heldEncoderValueChanged_[i])
                 {
                     suppressButtonStateChange_[i] = true;
-                }
-
-                // Check if long press should fire (only if threshold was crossed AND held encoder value didn't change)
-                if (longPressThresholdCrossed_[i] && !heldEncoderValueChanged_[i])
-                {
-                    // Long press without held encoder change - fire callback
-                    if (longPressCallback_)
-                    {
-                        longPressCallback_(i);
-                    }
                 }
 
                 // Fire button release callback (for resetting detune if no held encoder value change)
