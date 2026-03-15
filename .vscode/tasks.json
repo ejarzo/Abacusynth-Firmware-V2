@@ -22,7 +22,10 @@
         "$gcc"
       ],
       "type": "shell",
-      "group": "build"
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
     },
     {
       "command": "make clean; make; make program-dfu",
@@ -34,10 +37,7 @@
         "$gcc"
       ],
       "type": "shell",
-      "group": {
-        "kind": "build",
-        "isDefault": true
-      }
+      "group": "build"
     },
     {
       "command": "make clean;make",

@@ -158,3 +158,15 @@ inline float mapf(float x, float in_min, float in_max, float out_min, float out_
 {
     return (x - in_min) * (out_max - out_min) / (in_max - in_min) + out_min;
 }
+
+#ifndef NUM_WAVEFORMS
+#define NUM_WAVEFORMS 5
+#endif
+
+uint8_t waveforms[NUM_WAVEFORMS] = {
+    Oscillator::WAVE_SIN,
+    Oscillator::WAVE_POLYBLEP_TRI,
+    Oscillator::WAVE_POLYBLEP_SAW,
+    Oscillator::WAVE_POLYBLEP_SQUARE,
+    4 // Noise
+};

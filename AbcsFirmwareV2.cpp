@@ -53,6 +53,9 @@
 #include "./Logger.h"
 #include "./MidiManager.h"
 #include "./HardwareManager.h"
+#include "./AudioPreset.h"
+#include "./AdditivePreset.h"
+#include "./FMPreset.h"
 
 // #include "./TTS.h" // text to speech for debugging
 
@@ -78,14 +81,7 @@ using namespace daisysp;
 //     // TCA_IDX_4,
 // };
 
-/* Available waveforms */
-uint8_t waveforms[NUM_WAVEFORMS] = {
-    Oscillator::WAVE_SIN,
-    Oscillator::WAVE_POLYBLEP_TRI,
-    Oscillator::WAVE_POLYBLEP_SAW,
-    Oscillator::WAVE_POLYBLEP_SQUARE,
-    4 // Noise
-};
+/* waveforms[] is now defined in utils.h */
 
 DaisySeed hw;
 MidiUartHandler midi;
@@ -101,16 +97,9 @@ MidiManager midiManager;
 
 /* FM Synth */
 // Fm2 fm;
-FMSynth fmSynth;
-
-/* polyphonic fm synths */
-FMSynth fmSynths[MAX_POLYPHONY];
 
 /* polyphonic fm synths v2 */
 // FMSynth2 fmSynths2[MAX_POLYPHONY];
-
-/* Amplitude controls for FM synths in drone mode */
-float fmAmp[2] = {1.0f, 1.0f};
 
 /* Limiter */
 Limiter limiter;
@@ -125,11 +114,13 @@ Voice *voices = voiceHandler.GetVoices();
 /* ADSR amplitude envelopes for each voice */
 float amps[MAX_POLYPHONY];
 
-/* DSP for each rod */
-static RodOscillators<MAX_POLYPHONY> rodOscillators[NUM_RODS];
-
 /* Hardware Manager */
 HardwareManager hardwareManager;
+
+/* Audio Presets */
+AdditivePreset additivePreset;
+FMPreset fmPreset;
+AudioPreset *currentPreset = &additivePreset;
 
 /* Gain */
 AnalogControl gainPot;
@@ -151,17 +142,12 @@ void SetPolyphony(size_t newPolyphony)
 
     currentPolyphony = newPolyphony;
     voiceHandler.SetCurrentPolyphony(newPolyphony);
-    for (size_t j = 0; j < NUM_RODS; j++)
-    {
-        rodOscillators[j].SetCurrentPolyphony(newPolyphony);
-    }
+    additivePreset.SetPolyphony(newPolyphony);
+    fmPreset.SetPolyphony(newPolyphony);
 }
 
 void NextSamples(float &sig)
 {
-
-    float result = 0.0;
-
     /* Get amplitude envelopes from voices */
     for (size_t i = 0; i < currentPolyphony; i++)
     {
@@ -169,37 +155,7 @@ void NextSamples(float &sig)
         amps[i] = v->Process();
     }
 
-    /* FM V2 */
-    int modeInt = hardwareManager.GetMode();
-    if (modeInt == 2)
-    {
-        // float sig1 = fm.Process();
-        // float sig1 = fmSynth.Process();
-        // sig = sig1;
-        for (size_t i = 0; i < MAX_POLYPHONY; i++)
-        {
-            float fmSignal = fmSynths[i].Process() * amps[i];
-            // Apply amplitude controls for drone mode
-            if (!midiManager.IsMidiMode() && i < 2)
-            {
-                fmSignal *= fmAmp[i];
-            }
-            result += fmSignal;
-            sig = result * .8f;
-        }
-    }
-
-    /* additive mode */
-    else
-    {
-        /* Pass amps to each rod */
-        for (size_t i = 0; i < NUM_RODS; i++)
-        {
-
-            result += rodOscillators[i].Process(amps);
-            sig = result / NUM_RODS;
-        }
-    }
+    sig = currentPreset->NextSample(amps, currentPolyphony, midiManager.IsMidiMode());
 
     // debugging TTS
     // if (tts.IsSpeaking())
@@ -214,33 +170,8 @@ void NextSamples(float &sig)
 
 void ProcessSensors()
 {
-    // Get current hardware state
     const HardwareState &hwState = hardwareManager.GetState();
-    int modeInt = hwState.mode;
-
-    for (size_t i = 0; i < NUM_RODS; i++)
-    {
-        const RodState &rodState = hwState.rods[i];
-
-        // Encoder value and encoder button state are now handled via callbacks in HardwareManager
-        // Only update continuous values here
-        rodOscillators[i].SetLfoFreq(rodState.rotationSpeed);
-
-        if (modeInt == 2)
-        {
-            for (size_t j = 0; j < currentPolyphony; j++)
-            {
-                fmSynths[j].HandleSensorUpdate(
-                    i, rodState.rotationSpeed, rodState.encoderValue,
-                    waveforms[rodState.encoderButtonState], rodState.normalizedRange);
-            }
-        }
-        else
-        {
-            rodOscillators[i].SetRange(rodState.normalizedRange);
-            // Long press is now handled via callback in HardwareManager
-        }
-    }
+    currentPreset->ProcessSensors(hwState, currentPolyphony);
 }
 
 /* =============================================================================== */
@@ -269,35 +200,23 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
 
 void TriggerNote(int note, int velocity)
 {
-    /* TODO: better way of doing this? */
-
-    /* Get voice */
     Voice *freeVoice = voiceHandler.FindFreeVoice(note);
     if (freeVoice == NULL)
         return;
 
-    /* Set note but don't trigger */
     freeVoice->OnNoteOn(note, velocity);
 
-    /* Update oscillators with all notes (do we need to do all?) */
-    /* Would need freeVoice index */
     for (size_t i = 0; i < currentPolyphony; i++)
     {
         Voice *v = &voices[i];
         float noteFreq = mtof(v->GetNote());
-        fmSynths[i].SetCarrierFreq(noteFreq);
-        fmSynths[i].SetModulatorFreq(noteFreq * 2.f);
-        for (size_t j = 0; j < NUM_RODS; j++)
-        {
-            rodOscillators[j].SetFundamentalFreq(noteFreq, i);
-        }
+        currentPreset->OnNoteOn(i, noteFreq, currentPolyphony);
     }
     // fm.SetFrequency(mtof(note));
     // float fq = mtof(note);
     // fmSynth.SetCarrierFreq(fq);
     // fmSynth.SetModulatorFreq(fq * 2.f);
 
-    /* Trigger ADSR */
     freeVoice->TriggerNote();
 }
 
@@ -349,10 +268,7 @@ void HandleMidiNoteOff(int note, int velocity)
 
 void HandleMidiPitchBend(float multiplier)
 {
-    for (size_t j = 0; j < NUM_RODS; j++)
-    {
-        rodOscillators[j].SetPitchBend(multiplier);
-    }
+    currentPreset->OnPitchBend(multiplier);
 }
 
 void HandleMidiControlChange(int control_number, int value)
@@ -409,95 +325,38 @@ void HandleModeChange(bool isMidiMode)
 {
     if (isMidiMode)
     {
-        /* Cancels drone when midi key is pressed */
         voiceHandler.FreeAllVoices();
-        for (size_t i = 0; i < NUM_RODS; i++)
-        {
-            rodOscillators[i].SetAmp(1);
-        }
         // Reset knob values when switching to MIDI mode
         hardwareManager.GetKnobManager()->ResetAllValues();
     }
+    currentPreset->OnMidiModeChange(isMidiMode);
 }
 
 /* =============================================================================== */
 
 void InitializeKnobManager()
 {
-    // Register gain knob (always active)
+    // Gain knob (always active, not preset-dependent)
     gainKnobId = hardwareManager.RegisterKnob([](float value, float delta)
                                               {
-        // Invert the knob and apply offset like the original code
         float newGain = 1.f - value - 0.09f;
         if (newGain < 0.02f)
             newGain = 0.0f;
         gain = newGain;
         LOG_F("Gain: %.2f", gain); });
 
-    // Register MIDI mode callbacks (ADSR)
+    // Remaining 4 knobs delegate to the active preset
     attackKnobId = hardwareManager.RegisterKnob([](float value, float delta)
-                                                {
-        int modeInt = hardwareManager.GetMode();
-        if (midiManager.IsMidiMode()) {
-            voiceHandler.SetAttack((value - 0.1f) * 5.f);
-        } else if (modeInt == 2) {
-            // FM V2 mode - control carrier frequency for voice 0
-            float freq = potToFreq(value, 0, delta);
-            fmSynths[0].SetCarrierFreq(freq);
-        } else {
-            // Drone mode - control note 1 frequency
-            for (size_t i = 0; i < NUM_RODS; i++) {
-                rodOscillators[i].SetFundamentalFreq(potToFreq(value, 0, delta), 0);
-            }
-        } });
+                                                { currentPreset->OnKnobChange(0, value, delta, midiManager.IsMidiMode()); });
 
     decayKnobId = hardwareManager.RegisterKnob([](float value, float delta)
-                                               {
-        int modeInt = hardwareManager.GetMode();
-        if (midiManager.IsMidiMode()) {
-            voiceHandler.SetDecay(value * 5.f);
-        } else if (modeInt == 2) {
-            // FM V2 mode - control carrier frequency for voice 1
-            float freq = potToFreq(value, 1, delta);
-            if (currentPolyphony > 1) {
-                fmSynths[1].SetCarrierFreq(freq);
-            }
-        } else {
-            // Drone mode - control note 2 frequency
-            for (size_t i = 0; i < NUM_RODS; i++) {
-                rodOscillators[i].SetFundamentalFreq(potToFreq(value, 1, delta), 1);
-            }
-        } });
+                                               { currentPreset->OnKnobChange(1, value, delta, midiManager.IsMidiMode()); });
 
     sustainKnobId = hardwareManager.RegisterKnob([](float value, float delta)
-                                                 {
-        int modeInt = hardwareManager.GetMode();
-        if (midiManager.IsMidiMode()) {
-            voiceHandler.SetSustain(value);
-        } else if (modeInt == 2) {
-            // FM V2 mode - control amplitude for voice 0
-            fmAmp[0] = value;
-        } else {
-            // Drone mode - control note 1 amplitude
-            for (size_t i = 0; i < NUM_RODS; i++) {
-                rodOscillators[i].SetAmp(value, 0);
-            }
-        } });
+                                                 { currentPreset->OnKnobChange(2, value, delta, midiManager.IsMidiMode()); });
 
     releaseKnobId = hardwareManager.RegisterKnob([](float value, float delta)
-                                                 {
-        int modeInt = hardwareManager.GetMode();
-        if (midiManager.IsMidiMode()) {
-            voiceHandler.SetRelease(value * 5.f);
-        } else if (modeInt == 2) {
-            // FM V2 mode - control amplitude for voice 1
-            fmAmp[1] = value;
-        } else {
-            // Drone mode - control note 2 amplitude
-            for (size_t i = 0; i < NUM_RODS; i++) {
-                rodOscillators[i].SetAmp(value, 1);
-            }
-        } });
+                                                 { currentPreset->OnKnobChange(3, value, delta, midiManager.IsMidiMode()); });
 }
 
 int main(void)
@@ -531,19 +390,13 @@ int main(void)
     /* Polyphony Voices */
     voiceHandler.Init(sample_rate);
 
-    LOG("Initializing FM Synths");
-    for (size_t i = 0; i < MAX_POLYPHONY; i++)
-    {
-        LOG_F("Initializing FM Synth %d", i);
-        fmSynths[i].Init(sample_rate, &hw);
-        // fmSynths2[i].Init(sample_rate, &hw);
-    }
+    /* Initialize audio presets */
+    additivePreset.SetVoiceManager(&voiceHandler);
+    additivePreset.Init(sample_rate, &hw);
 
-    /* Init Rod Oscillators */
-    for (size_t i = 0; i < NUM_RODS; i++)
-    {
-        rodOscillators[i].Init(sample_rate);
-    }
+    fmPreset.SetVoiceManager(&voiceHandler);
+    fmPreset.Init(sample_rate, &hw);
+    // fmSynths2[i].Init(sample_rate, &hw);
 
     filt.Init(sample_rate);
     filt.SetFreq(11000);
@@ -553,82 +406,21 @@ int main(void)
     /* Initialize Knob Manager callbacks */
     InitializeKnobManager();
 
-    /* Set up hardware event callbacks */
+    /* Set up hardware event callbacks - all delegate to active preset */
     hardwareManager.SetEncoderButtonReleaseCallback([](size_t rodIndex, bool heldEncoderValueChanged)
-                                                    {
-                                                        // Button release callback - no detune reset here anymore
-                                                        // Detune is reset when normal encoder value changes instead
-                                                    });
+                                                    { currentPreset->OnEncoderButtonRelease(rodIndex, heldEncoderValueChanged); });
 
     hardwareManager.SetLongPressCallback([](size_t rodIndex)
-                                         {
-        // Long press fired - only handle long press in additive mode (not FM mode)
-        int modeInt = hardwareManager.GetMode();
-        if (modeInt != 2)
-        {
-            rodOscillators[rodIndex].IncrementLfoTarget();
-        } });
+                                         { currentPreset->OnLongPress(rodIndex); });
 
     hardwareManager.SetEncoderValueChangeCallback([](size_t rodIndex, int encoderValue)
-                                                  {
-        // Reset detune when normal encoder value changes
-        rodOscillators[rodIndex].SetDetune(0.0f);
-        
-        // Map encoder value to harmonic for audio processing
-        rodOscillators[rodIndex].SetHarmonic(encoderValue);
-        
-        // Also update FM synths if in FM mode
-        int modeInt = hardwareManager.GetMode();
-        if (modeInt == 2)
-        {
-            for (size_t j = 0; j < currentPolyphony; j++)
-            {
-                const HardwareState &hwState = hardwareManager.GetState();
-                const RodState &rodState = hwState.rods[rodIndex];
-                fmSynths[j].HandleSensorUpdate(
-                    rodIndex, rodState.rotationSpeed, encoderValue,
-                    waveforms[rodState.encoderButtonState], rodState.normalizedRange);
-            }
-        } });
+                                                  { currentPreset->OnEncoderValueChange(rodIndex, encoderValue, hardwareManager.GetState()); });
 
     hardwareManager.SetHeldEncoderValueChangeCallback([](size_t rodIndex, int heldEncoderValue)
-                                                      {
-        // Map held encoder value to detune parameter (in cents)
-        // Each encoder step = 1 cent of detune
-        // Clamp to range: -100 to +100 cents (equivalent to -1 to +1 semitone)
-        const int DETUNE_MIN_CENTS = -100;
-        const int DETUNE_MAX_CENTS = 100;
-        int clampedValue = heldEncoderValue;
-        if (clampedValue < DETUNE_MIN_CENTS) clampedValue = DETUNE_MIN_CENTS;
-        if (clampedValue > DETUNE_MAX_CENTS) clampedValue = DETUNE_MAX_CENTS;
-        float detuneCents = static_cast<float>(clampedValue);
-        rodOscillators[rodIndex].SetDetune(detuneCents); });
+                                                      { currentPreset->OnHeldEncoderValueChange(rodIndex, heldEncoderValue); });
 
     hardwareManager.SetEncoderButtonChangeCallback([](size_t rodIndex, int encoderButtonState)
-                                                   {
-        // Map encoder button state to waveform for audio processing
-        if (encoderButtonState > 3)
-        {
-            rodOscillators[rodIndex].SetNoise(true);
-        }
-        else
-        {
-            rodOscillators[rodIndex].SetOscWaveform(waveforms[encoderButtonState]);
-        }
-        
-        // Also update FM synths if in FM mode
-        int modeInt = hardwareManager.GetMode();
-        if (modeInt == 2)
-        {
-            for (size_t j = 0; j < currentPolyphony; j++)
-            {
-                const HardwareState &hwState = hardwareManager.GetState();
-                const RodState &rodState = hwState.rods[rodIndex];
-                fmSynths[j].HandleSensorUpdate(
-                    rodIndex, rodState.rotationSpeed, rodState.encoderValue,
-                    waveforms[encoderButtonState], rodState.normalizedRange);
-            }
-        } });
+                                                   { currentPreset->OnEncoderButtonChange(rodIndex, encoderButtonState, hardwareManager.GetState()); });
 
     /* Initialize MIDI and Drone Manager */
     midiManager.Init(&midi, midi_config);
@@ -652,6 +444,8 @@ int main(void)
 
     // tts.Speak("hello");
 
+    int prevMode = hardwareManager.GetMode();
+
     for (;;)
     {
         /* MIDI */
@@ -660,18 +454,22 @@ int main(void)
         /* Process hardware (updates sensors, knobs, mode switch) */
         hardwareManager.Process();
 
-        /* Update FM synths with rotation speed (periodic, not every loop) */
+        /* Check for preset switch via mode selector */
+        int newMode = hardwareManager.GetMode();
+        if (newMode != prevMode)
+        {
+            if (newMode == 2)
+                currentPreset = &fmPreset;
+            else
+                currentPreset = &additivePreset;
+            prevMode = newMode;
+        }
+
+        /* Periodic preset update (for expensive operations like rotation speed) */
         if (count > 2000)
         {
             const HardwareState &hwState = hardwareManager.GetState();
-            for (size_t i = 0; i < NUM_RODS; i++)
-            {
-                float rotationSpeed = hwState.rods[i].rotationSpeed;
-                for (size_t j = 0; j < currentPolyphony; j++)
-                {
-                    fmSynths[j].HandleRotationSpeedUpdate(i, rotationSpeed);
-                }
-            }
+            currentPreset->PeriodicUpdate(hwState, currentPolyphony);
             count = 0;
         }
         count++;
