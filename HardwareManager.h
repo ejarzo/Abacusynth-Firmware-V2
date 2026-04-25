@@ -505,6 +505,13 @@ public:
     int GetMode() const { return state_.mode; }
     float GetModeRaw() const { return state_.modeRaw; }
 
+    bool IsEncoderButtonHeld(size_t rodIndex) const
+    {
+        if (rodIndex >= NUM_RODS)
+            return false;
+        return encoderButtonHeld_[rodIndex];
+    }
+
     // Direct access to underlying components (for advanced use cases)
     RodSensors *GetRodSensors() { return rodSensors_; }
     DistanceSensorManager *GetDistanceSensorManager() { return &distanceSensorManager_; }

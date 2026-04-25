@@ -23,16 +23,19 @@
 #define NUM_RODS 3
 #endif
 
+class HardwareManager;
+
 class FMPreset : public AudioPreset
 {
 private:
     FMSynth fmSynths_[MAX_POLYPHONY];
     float fmAmp_[2];
     VoiceManager<MAX_POLYPHONY> *voiceManager_;
+    HardwareManager *hardwareManager_;
     size_t currentPolyphony_;
 
 public:
-    FMPreset() : voiceManager_(nullptr), currentPolyphony_(MAX_POLYPHONY)
+    FMPreset() : voiceManager_(nullptr), hardwareManager_(nullptr), currentPolyphony_(MAX_POLYPHONY)
     {
         fmAmp_[0] = 1.0f;
         fmAmp_[1] = 1.0f;
@@ -40,6 +43,7 @@ public:
     ~FMPreset() {}
 
     void SetVoiceManager(VoiceManager<MAX_POLYPHONY> *vm) { voiceManager_ = vm; }
+    void SetHardwareManager(HardwareManager *hm) { hardwareManager_ = hm; }
 
     void Init(float sample_rate, daisy::DaisySeed *hw) override
     {
@@ -112,20 +116,56 @@ public:
     {
         if (isMidiMode)
         {
-            switch (knobIndex)
+            // Check if an encoder is held to route knobs to FM envelopes
+            bool enc1Held = hardwareManager_ && hardwareManager_->IsEncoderButtonHeld(1);
+            bool enc2Held = hardwareManager_ && hardwareManager_->IsEncoderButtonHeld(2);
+
+            if (enc1Held)
             {
-            case 0:
-                voiceManager_->SetAttack((value - 0.1f) * 5.f);
-                break;
-            case 1:
-                voiceManager_->SetDecay(value * 5.f);
-                break;
-            case 2:
-                voiceManager_->SetSustain(value);
-                break;
-            case 3:
-                voiceManager_->SetRelease(value * 5.f);
-                break;
+                // Held encoder 1 → mod index envelope ADSR
+                for (size_t j = 0; j < MAX_POLYPHONY; j++)
+                {
+                    switch (knobIndex)
+                    {
+                    case 0: fmSynths_[j].SetModIndexEnvAttack(value * 5.f); break;
+                    case 1: fmSynths_[j].SetModIndexEnvDecay(value * 5.f); break;
+                    case 2: fmSynths_[j].SetModIndexEnvSustain(value); break;
+                    case 3: fmSynths_[j].SetModIndexEnvRelease(value * 5.f); break;
+                    }
+                }
+            }
+            else if (enc2Held)
+            {
+                // Held encoder 2 → feedback envelope ADSR
+                for (size_t j = 0; j < MAX_POLYPHONY; j++)
+                {
+                    switch (knobIndex)
+                    {
+                    case 0: fmSynths_[j].SetFeedbackEnvAttack(value * 5.f); break;
+                    case 1: fmSynths_[j].SetFeedbackEnvDecay(value * 5.f); break;
+                    case 2: fmSynths_[j].SetFeedbackEnvSustain(value); break;
+                    case 3: fmSynths_[j].SetFeedbackEnvRelease(value * 5.f); break;
+                    }
+                }
+            }
+            else
+            {
+                // No encoder held → voice amplitude ADSR (normal behavior)
+                switch (knobIndex)
+                {
+                case 0:
+                    voiceManager_->SetAttack((value - 0.1f) * 5.f);
+                    break;
+                case 1:
+                    voiceManager_->SetDecay(value * 5.f);
+                    break;
+                case 2:
+                    voiceManager_->SetSustain(value);
+                    break;
+                case 3:
+                    voiceManager_->SetRelease(value * 5.f);
+                    break;
+                }
             }
         }
         else
@@ -161,6 +201,23 @@ public:
     {
         fmSynths_[voiceIndex].SetCarrierFreq(freq);
         fmSynths_[voiceIndex].SetModulatorFreq(freq * 2.f);
+    }
+
+    void OnVoiceTrigger(size_t voiceIndex) override
+    {
+        fmSynths_[voiceIndex].TriggerEnvelopes();
+    }
+
+    void OnNoteOff(int note, int velocity) override
+    {
+        Voice *voices = voiceManager_->GetVoices();
+        for (size_t i = 0; i < currentPolyphony_; i++)
+        {
+            if (voices[i].IsActive() && voices[i].GetNote() == note)
+            {
+                fmSynths_[i].ReleaseEnvelopes();
+            }
+        }
     }
 
     void PeriodicUpdate(const HardwareState &state, size_t polyphony) override

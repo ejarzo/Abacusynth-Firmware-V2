@@ -195,7 +195,7 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
     }
 
     // limiter
-    // limiter.ProcessBlock(out, size, 0.3f);
+    // limiter.ProcessBlock(out, size, 0.9f);
 }
 
 void TriggerNote(int note, int velocity)
@@ -212,10 +212,16 @@ void TriggerNote(int note, int velocity)
         float noteFreq = mtof(v->GetNote());
         currentPreset->OnNoteOn(i, noteFreq, currentPolyphony);
     }
-    // fm.SetFrequency(mtof(note));
-    // float fq = mtof(note);
-    // fmSynth.SetCarrierFreq(fq);
-    // fmSynth.SetModulatorFreq(fq * 2.f);
+
+    // Find the voice index and trigger preset-specific per-voice envelopes
+    for (size_t i = 0; i < currentPolyphony; i++)
+    {
+        if (&voices[i] == freeVoice)
+        {
+            currentPreset->OnVoiceTrigger(i);
+            break;
+        }
+    }
 
     freeVoice->TriggerNote();
 }
@@ -263,6 +269,7 @@ void HandleMidiNoteOn(int note, int velocity, int channel)
 void HandleMidiNoteOff(int note, int velocity)
 {
     LOG_F("Note OFF: Note:%d Vel:%d", note, velocity);
+    currentPreset->OnNoteOff(note, velocity);
     voiceHandler.OnNoteOff(note, velocity);
 }
 
@@ -395,6 +402,7 @@ int main(void)
     additivePreset.Init(sample_rate, &hw);
 
     fmPreset.SetVoiceManager(&voiceHandler);
+    fmPreset.SetHardwareManager(&hardwareManager);
     fmPreset.Init(sample_rate, &hw);
     // fmSynths2[i].Init(sample_rate, &hw);
 

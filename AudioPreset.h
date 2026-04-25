@@ -59,6 +59,12 @@ public:
     /** A voice was triggered - update audio engine for this voice */
     virtual void OnNoteOn(size_t voiceIndex, float freq, size_t polyphony) = 0;
 
+    /** A specific voice's envelope was triggered (called only for the newly allocated voice) */
+    virtual void OnVoiceTrigger(size_t voiceIndex) {}
+
+    /** Note released - release any per-voice envelopes */
+    virtual void OnNoteOff(int note, int velocity) {}
+
     /** Pitch bend received */
     virtual void OnPitchBend(float multiplier) {}
 

@@ -17,8 +17,13 @@ public:
     Line lfoDepthLine;
     Line lfoFreqLine;
     Line modulationIndexLine;
+    Line feedbackLine;
     Line djFilterLine;    // Smooth DJ filter transitions
     Line djResonanceLine; // Smooth resonance transitions
+
+    Adsr modIndexEnv_;
+    Adsr feedbackEnv_;
+    bool envGate_ = true;
 
     float lfoFreq;
     float lfoDepth;
@@ -26,6 +31,7 @@ public:
     uint8_t lfoDepthLineFinished;
     uint8_t lfoFreqLineFinished;
     uint8_t modulationIndexLineFinished;
+    uint8_t feedbackLineFinished;
     uint8_t djFilterLineFinished;
     uint8_t djResonanceLineFinished;
 
@@ -82,8 +88,28 @@ public:
         lfoDepthLine.Init(sample_rate);
         lfoFreqLine.Init(sample_rate);
         modulationIndexLine.Init(sample_rate);
+        feedbackLine.Init(sample_rate);
+        feedbackLineFinished = 1;
+        feedback_ = 0.0f;
+        smoothFeedback_ = 0.0f;
+        prevModOutput_ = 0.0f;
+        prevModOutput2_ = 0.0f;
         djFilterLine.Init(sample_rate);
         djResonanceLine.Init(sample_rate);
+
+        modIndexEnv_.Init(sample_rate, 1);
+        modIndexEnv_.SetTime(ADSR_SEG_ATTACK, 0.001f);
+        modIndexEnv_.SetTime(ADSR_SEG_DECAY, 0.1f);
+        modIndexEnv_.SetSustainLevel(1.0f);
+        modIndexEnv_.SetTime(ADSR_SEG_RELEASE, 0.1f);
+
+        feedbackEnv_.Init(sample_rate, 1);
+        feedbackEnv_.SetTime(ADSR_SEG_ATTACK, 0.001f);
+        feedbackEnv_.SetTime(ADSR_SEG_DECAY, 0.1f);
+        feedbackEnv_.SetSustainLevel(1.0f);
+        feedbackEnv_.SetTime(ADSR_SEG_RELEASE, 0.1f);
+
+        envGate_ = true;
 
         // Initialize DJ filter
         djFilter.Init(sample_rate);
@@ -154,11 +180,40 @@ public:
         //     djFilter.SetResonance(resonance);
         // }
 
+        // Smooth feedback transitions
+        if (!feedbackLineFinished)
+        {
+            smoothFeedback_ = feedbackLine.Process(&feedbackLineFinished);
+        }
+
+        float modEnvVal = modIndexEnv_.Process(envGate_);
+        float fbEnvVal = feedbackEnv_.Process(envGate_);
+
         // Apply LFO to modulation index for subtle modulation depth variation, modulate both up and down
         float lfoModulation = sinZ * lfoDepth * 0.2f; // 0.2f makes it subtle
-        float modulatedIdx = idx_ * (1.0f + lfoModulation);
+        float modulatedIdx = idx_ * (1.0f + lfoModulation) * modEnvVal;
+
+        // DX7-style operator feedback: average last 2 samples for stability,
+        // feed back into modulator's phase input. Turns sine into saw-like at high values.
+        // PhaseAdd is undone after Process() to prevent permanent phase drift (pitch shift).
+        float effectiveFeedback = smoothFeedback_ * fbEnvVal;
+        float fbSignal = 0.0f;
+        if (effectiveFeedback > 0.001f)
+        {
+            fbSignal = (prevModOutput_ + prevModOutput2_) * 0.5f * effectiveFeedback;
+            mod_.PhaseAdd(fbSignal);
+        }
 
         float modval = mod_.Process();
+
+        if (fbSignal != 0.0f)
+        {
+            mod_.PhaseAdd(-fbSignal);
+        }
+
+        prevModOutput2_ = prevModOutput_;
+        prevModOutput_ = modval;
+
         car_.PhaseAdd(modval * modulatedIdx);
         float fmOut = car_.Process();
 
@@ -197,9 +252,42 @@ public:
     void SetIndex(float index)
     {
         float targetIndex = index * kIdxScalar;
-        // Start smooth transition to new modulation index over 0.1 seconds (like SetFilterCutoff)
         modulationIndexLine.Start(idx_, targetIndex, 0.1f);
     }
+
+    /** Set operator feedback amount with smooth transition
+     * @param amount 0.0 = pure sine, ~0.5 = triangle-ish, ~1.0 = near-sawtooth
+     */
+    void SetFeedback(float amount)
+    {
+        feedback_ = fclamp(amount, 0.0f, 1.2f);
+        feedbackLine.Start(smoothFeedback_, feedback_, 0.05f);
+        feedbackLineFinished = 0;
+    }
+
+    float GetFeedback() const { return feedback_; }
+
+    void TriggerEnvelopes()
+    {
+        envGate_ = true;
+        modIndexEnv_.Retrigger(false);
+        feedbackEnv_.Retrigger(false);
+    }
+
+    void ReleaseEnvelopes()
+    {
+        envGate_ = false;
+    }
+
+    void SetModIndexEnvAttack(float v) { modIndexEnv_.SetTime(ADSR_SEG_ATTACK, fmaxf(v, 0.001f)); }
+    void SetModIndexEnvDecay(float v) { modIndexEnv_.SetTime(ADSR_SEG_DECAY, fmaxf(v, 0.001f)); }
+    void SetModIndexEnvSustain(float v) { modIndexEnv_.SetSustainLevel(v); }
+    void SetModIndexEnvRelease(float v) { modIndexEnv_.SetTime(ADSR_SEG_RELEASE, fmaxf(v, 0.002f)); }
+
+    void SetFeedbackEnvAttack(float v) { feedbackEnv_.SetTime(ADSR_SEG_ATTACK, fmaxf(v, 0.001f)); }
+    void SetFeedbackEnvDecay(float v) { feedbackEnv_.SetTime(ADSR_SEG_DECAY, fmaxf(v, 0.001f)); }
+    void SetFeedbackEnvSustain(float v) { feedbackEnv_.SetSustainLevel(v); }
+    void SetFeedbackEnvRelease(float v) { feedbackEnv_.SetTime(ADSR_SEG_RELEASE, fmaxf(v, 0.002f)); }
 
     float GetIndex()
     {
@@ -318,6 +406,11 @@ public:
             }
             SetIndex(idx);
         }
+        if (rodIndex == 2)
+        {
+            // Distance 0-1 -> feedback 0.0 to ~1.1 (pure sine to near-sawtooth)
+            SetFeedback(distanceRangeNormal * 0.6f);
+        }
     }
 
 private:
@@ -329,4 +422,10 @@ private:
     float freq_, lfreq_;
     float lastFreq_ = 0.0f;
     float lastRatio_ = 0.0f;
+
+    // Operator feedback (DX7-style: average of last 2 samples for stability)
+    float feedback_ = 0.0f;
+    float smoothFeedback_ = 0.0f;
+    float prevModOutput_ = 0.0f;
+    float prevModOutput2_ = 0.0f;
 };
