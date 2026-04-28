@@ -29,7 +29,10 @@ class FMPreset : public AudioPreset
 {
 private:
     FMSynth fmSynths_[MAX_POLYPHONY];
+    Line fmAmpLines_[2];
     float fmAmp_[2];
+    float fmAmpTargets_[2];
+    uint8_t fmAmpLineFinished_[2];
     VoiceManager<MAX_POLYPHONY> *voiceManager_;
     HardwareManager *hardwareManager_;
     size_t currentPolyphony_;
@@ -39,6 +42,10 @@ public:
     {
         fmAmp_[0] = 1.0f;
         fmAmp_[1] = 1.0f;
+        fmAmpTargets_[0] = 1.0f;
+        fmAmpTargets_[1] = 1.0f;
+        fmAmpLineFinished_[0] = 1;
+        fmAmpLineFinished_[1] = 1;
     }
     ~FMPreset() {}
 
@@ -47,6 +54,12 @@ public:
 
     void Init(float sample_rate, daisy::DaisySeed *hw) override
     {
+        for (size_t i = 0; i < 2; i++)
+        {
+            fmAmpLines_[i].Init(sample_rate);
+            fmAmpLineFinished_[i] = 1;
+        }
+
         for (size_t i = 0; i < MAX_POLYPHONY; i++)
         {
             fmSynths_[i].Init(sample_rate, hw);
@@ -55,6 +68,14 @@ public:
 
     float NextSample(float *amps, size_t polyphony, bool isMidiMode) override
     {
+        for (size_t i = 0; i < 2; i++)
+        {
+            if (!fmAmpLineFinished_[i])
+            {
+                fmAmp_[i] = fmAmpLines_[i].Process(&fmAmpLineFinished_[i]);
+            }
+        }
+
         float result = 0.0f;
         for (size_t i = 0; i < MAX_POLYPHONY; i++)
         {
@@ -139,10 +160,10 @@ public:
                 {
                     switch (knobIndex)
                     {
-                    case 0: fmSynths_[j].SetModIndexEnvAttack(value * 5.f); break;
-                    case 1: fmSynths_[j].SetModIndexEnvDecay(value * 5.f); break;
+                    case 0: fmSynths_[j].SetModIndexEnvAttack(knobToAttackTime(value)); break;
+                    case 1: fmSynths_[j].SetModIndexEnvDecay(knobToDecayTime(value)); break;
                     case 2: fmSynths_[j].SetModIndexEnvSustain(value); break;
-                    case 3: fmSynths_[j].SetModIndexEnvRelease(value * 5.f); break;
+                    case 3: fmSynths_[j].SetModIndexEnvRelease(knobToReleaseTime(value)); break;
                     }
                 }
             }
@@ -153,10 +174,10 @@ public:
                 {
                     switch (knobIndex)
                     {
-                    case 0: fmSynths_[j].SetFeedbackEnvAttack(value * 5.f); break;
-                    case 1: fmSynths_[j].SetFeedbackEnvDecay(value * 5.f); break;
+                    case 0: fmSynths_[j].SetFeedbackEnvAttack(knobToAttackTime(value)); break;
+                    case 1: fmSynths_[j].SetFeedbackEnvDecay(knobToDecayTime(value)); break;
                     case 2: fmSynths_[j].SetFeedbackEnvSustain(value); break;
-                    case 3: fmSynths_[j].SetFeedbackEnvRelease(value * 5.f); break;
+                    case 3: fmSynths_[j].SetFeedbackEnvRelease(knobToReleaseTime(value)); break;
                     }
                 }
             }
@@ -166,16 +187,16 @@ public:
                 switch (knobIndex)
                 {
                 case 0:
-                    voiceManager_->SetAttack((value - 0.1f) * 5.f);
+                    voiceManager_->SetAttack(knobToAttackTime(value));
                     break;
                 case 1:
-                    voiceManager_->SetDecay(value * 5.f);
+                    voiceManager_->SetDecay(knobToDecayTime(value));
                     break;
                 case 2:
                     voiceManager_->SetSustain(value);
                     break;
                 case 3:
-                    voiceManager_->SetRelease(value * 5.f);
+                    voiceManager_->SetRelease(knobToReleaseTime(value));
                     break;
                 }
             }
@@ -200,10 +221,10 @@ public:
                 break;
             }
             case 2:
-                fmAmp_[0] = value;
+                SetDroneAmp(0, value);
                 break;
             case 3:
-                fmAmp_[1] = value;
+                SetDroneAmp(1, value);
                 break;
             }
         }
@@ -247,5 +268,19 @@ public:
     void SetPolyphony(size_t polyphony) override
     {
         currentPolyphony_ = polyphony;
+    }
+
+    void SetDroneAmp(size_t ampIndex, float value)
+    {
+        if (ampIndex >= 2)
+            return;
+
+        float targetAmp = fclamp(value, 0.0f, 1.0f);
+        if (fabsf(targetAmp - fmAmpTargets_[ampIndex]) <= 0.001f)
+            return;
+
+        fmAmpTargets_[ampIndex] = targetAmp;
+        fmAmpLines_[ampIndex].Start(fmAmp_[ampIndex], fmAmpTargets_[ampIndex], 0.03f);
+        fmAmpLineFinished_[ampIndex] = 0;
     }
 };

@@ -25,6 +25,7 @@ private:
     Line lfoDepthLine;
     Line lfoFreqLine;
     Line filterCutoffLine;
+    Line ampLines[max_polyphony];
 
     float lfoFreq;
     float lfoDepth;
@@ -43,10 +44,17 @@ private:
     float vibratoDepth;
     float detune; // Detune amount in cents (from held encoder value, 100 cents = 1 semitone)
     float gain;
+    float gainTarget;
+    float lfoDepthTarget;
+    float lfoFreqTarget;
+    float filterCutoffTarget;
+    float oscAmps[max_polyphony];
+    float oscAmpTargets[max_polyphony];
     uint8_t gainLineFinished;
     uint8_t lfoDepthLineFinished;
     uint8_t lfoFreqLineFinished;
     uint8_t filterCutoffLineFinished;
+    uint8_t ampLineFinished[max_polyphony];
 
     bool isNoise = false;
 
@@ -86,6 +94,10 @@ public:
             realFreqs[i] = 0.0f;
             oscillators[i].Init(sample_rate);
             oscillators[i].SetAmp(1.0f);
+            oscAmps[i] = 1.0f;
+            oscAmpTargets[i] = 1.0f;
+            ampLines[i].Init(sample_rate);
+            ampLineFinished[i] = 1;
 
             noiseOscs[i].Init();
             noiseOscs[i].SetAmp(0.2f);
@@ -101,13 +113,21 @@ public:
         currentPolyphony = max_polyphony;
 
         gain = 1.0f;
+        gainTarget = 1.0f;
         lfoFreq = 0.0f;
         lfoDepth = 0.0f;
+        lfoFreqTarget = 0.0f;
+        lfoDepthTarget = 0.0f;
         prevDepth = 0.0f;
         pitchBend = 1.0f;
 
         filterCutoff = 15000;
+        filterCutoffTarget = 15000;
         prevFilterCutoff = 15000;
+        gainLineFinished = 1;
+        lfoDepthLineFinished = 1;
+        lfoFreqLineFinished = 1;
+        filterCutoffLineFinished = 1;
 
         harmonicMultiplier = 1;
 
@@ -162,6 +182,14 @@ public:
         {
             filterCutoff = filterCutoffLine.Process(&filterCutoffLineFinished);
             flt.SetFreq(filterCutoff);
+        }
+        for (size_t i = 0; i < max_polyphony; i++)
+        {
+            if (!ampLineFinished[i])
+            {
+                oscAmps[i] = ampLines[i].Process(&ampLineFinished[i]);
+                oscillators[i].SetAmp(oscAmps[i]);
+            }
         }
 
         float sum = 0.0f;
@@ -289,12 +317,12 @@ public:
             // adjust volumes
             if (isSaw(waveform))
             {
-                oscillators[i].SetAmp(0.7F);
+                SetAmp(0.7F, i);
             }
 
             if (isSquare(waveform))
             {
-                oscillators[i].SetAmp(0.8F);
+                SetAmp(0.8F, i);
             }
         }
     }
@@ -314,9 +342,19 @@ public:
 
         // lfoDepth = fclamp(freq / 4, 0.f, 1.f);
         float targetDepth = fclamp(freq / 4, 0.f, 1.f);
-        lfoDepthLine.Start(lfoDepth, targetDepth, 0.1f);
+        if (fabsf(targetDepth - lfoDepthTarget) > 0.001f)
+        {
+            lfoDepthTarget = targetDepth;
+            lfoDepthLine.Start(lfoDepth, lfoDepthTarget, 0.1f);
+            lfoDepthLineFinished = 0;
+        }
         float targetFreq = freq / 10000.0;
-        lfoFreqLine.Start(lfoFreq, targetFreq, 0.1f);
+        if (fabsf(targetFreq - lfoFreqTarget) > 0.000001f)
+        {
+            lfoFreqTarget = targetFreq;
+            lfoFreqLine.Start(lfoFreq, lfoFreqTarget, 0.1f);
+            lfoFreqLineFinished = 0;
+        }
     }
 
     // void SetLfoDepth(float depth)
@@ -329,7 +367,12 @@ public:
     void SetFilterCutoff(float freq)
     {
         // Start smooth transition to new frequency over 0.1 seconds
-        filterCutoffLine.Start(filterCutoff, freq, 0.1f);
+        if (fabsf(freq - filterCutoffTarget) > 1.0f)
+        {
+            filterCutoffTarget = freq;
+            filterCutoffLine.Start(filterCutoff, filterCutoffTarget, 0.1f);
+            filterCutoffLineFinished = 0;
+        }
     }
 
     /* range from 0-1 */
@@ -362,12 +405,30 @@ public:
     {
         for (size_t i = 0; i < max_polyphony; i++)
         {
-            oscillators[i].SetAmp(amp);
+            SetAmp(amp, i);
         }
     }
     void SetAmp(float amp, int target)
     {
-        oscillators[target].SetAmp(amp);
+        if (target < 0 || target >= int(max_polyphony))
+            return;
+
+        float targetAmp = fclamp(amp, 0.0f, 1.0f);
+        if (fabsf(targetAmp - oscAmpTargets[target]) <= 0.001f)
+            return;
+
+        oscAmpTargets[target] = targetAmp;
+        ampLines[target].Start(oscAmps[target], oscAmpTargets[target], 0.03f);
+        ampLineFinished[target] = 0;
     }
-    void SetGain(float targetGain) { gainLine.Start(gain, fclamp(targetGain, 0, 1), 0.2); }
+    void SetGain(float targetGain)
+    {
+        float clampedGain = fclamp(targetGain, 0, 1);
+        if (fabsf(clampedGain - gainTarget) <= 0.001f)
+            return;
+
+        gainTarget = clampedGain;
+        gainLine.Start(gain, gainTarget, 0.2);
+        gainLineFinished = 0;
+    }
 };

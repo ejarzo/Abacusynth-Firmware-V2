@@ -182,16 +182,16 @@ public:
             switch (knobIndex)
             {
             case 0:
-                voiceManager_->SetAttack((value - 0.1f) * 5.f);
+                voiceManager_->SetAttack(knobToAttackTime(value));
                 break;
             case 1:
-                voiceManager_->SetDecay(value * 5.f);
+                voiceManager_->SetDecay(knobToDecayTime(value));
                 break;
             case 2:
                 voiceManager_->SetSustain(value);
                 break;
             case 3:
-                voiceManager_->SetRelease(value * 5.f);
+                voiceManager_->SetRelease(knobToReleaseTime(value));
                 break;
             }
         }

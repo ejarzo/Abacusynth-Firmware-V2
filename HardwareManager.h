@@ -284,7 +284,7 @@ public:
     }
 
     // Register knob callbacks (delegates to KnobManager)
-    int RegisterKnob(KnobManager::KnobCallback callback, float threshold = 0.03f)
+    int RegisterKnob(KnobManager::KnobCallback callback, float threshold = KnobManager::DEFAULT_THRESHOLD)
     {
         return knobManager_.RegisterKnob(callback, threshold);
     }

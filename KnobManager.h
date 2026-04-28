@@ -21,12 +21,14 @@
 
 #include <functional>
 #include <array>
+#include <math.h>
 
 class KnobManager
 {
 public:
     static constexpr int MAX_KNOBS = 8;
-    static constexpr float DEFAULT_THRESHOLD = 0.03f;
+    static constexpr float DEFAULT_THRESHOLD = 0.006f;
+    static constexpr float SMOOTH_COEFF = 0.35f;
 
     using KnobCallback = std::function<void(float value, float delta)>;
 
@@ -39,6 +41,8 @@ public:
 
 private:
     std::array<float, MAX_KNOBS> prevValues{};
+    std::array<float, MAX_KNOBS> smoothedValues{};
+    std::array<bool, MAX_KNOBS> initialized{};
     std::array<KnobConfig, MAX_KNOBS> knobConfigs{};
     int numKnobs = 0;
 
@@ -54,6 +58,8 @@ public:
         int knobIndex = numKnobs++;
         knobConfigs[knobIndex] = {callback, threshold, true};
         prevValues[knobIndex] = 0.0f;
+        smoothedValues[knobIndex] = 0.0f;
+        initialized[knobIndex] = false;
         return knobIndex;
     }
 
@@ -65,11 +71,22 @@ public:
         if (!knobConfigs[knobIndex].enabled)
             return;
 
-        float delta = newValue - prevValues[knobIndex];
+        if (!initialized[knobIndex])
+        {
+            smoothedValues[knobIndex] = newValue;
+            prevValues[knobIndex] = newValue;
+            initialized[knobIndex] = true;
+            knobConfigs[knobIndex].callback(newValue, 0.0f);
+            return;
+        }
+
+        smoothedValues[knobIndex] += (newValue - smoothedValues[knobIndex]) * SMOOTH_COEFF;
+
+        float delta = smoothedValues[knobIndex] - prevValues[knobIndex];
         if (fabs(delta) > knobConfigs[knobIndex].threshold)
         {
-            knobConfigs[knobIndex].callback(newValue, delta);
-            prevValues[knobIndex] = newValue;
+            knobConfigs[knobIndex].callback(smoothedValues[knobIndex], delta);
+            prevValues[knobIndex] = smoothedValues[knobIndex];
         }
     }
 
@@ -117,6 +134,8 @@ public:
         for (int i = 0; i < numKnobs; i++)
         {
             prevValues[i] = 0.0f;
+            smoothedValues[i] = 0.0f;
+            initialized[i] = false;
         }
     }
 
@@ -127,6 +146,8 @@ public:
         for (int i = 0; i < maxCount; i++)
         {
             prevValues[i] = values[i];
+            smoothedValues[i] = values[i];
+            initialized[i] = true;
             // Call the callback with delta = 0 to set initial parameter values
             knobConfigs[i].callback(values[i], 0.0f);
         }

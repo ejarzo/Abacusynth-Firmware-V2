@@ -6,6 +6,7 @@ using namespace daisysp;
 #define MIN_ATTACK 0.001f
 #define MIN_DECAY 0.001f
 #define MIN_RELEASE 0.002f
+#define ADSR_ATTACK_SHAPE 0.35f
 
 /* ========================= Single Voice ========================= */
 
@@ -25,7 +26,7 @@ public:
 
     void setADSR(float a, float d, float s, float r)
     {
-        env_.SetTime(ADSR_SEG_ATTACK, a);
+        env_.SetAttackTime(a, ADSR_ATTACK_SHAPE);
         env_.SetTime(ADSR_SEG_DECAY, d);
         env_.SetSustainLevel(s);
         env_.SetTime(ADSR_SEG_RELEASE, r);
@@ -33,7 +34,7 @@ public:
 
     void SetAttack(float v)
     {
-        env_.SetTime(ADSR_SEG_ATTACK, v);
+        env_.SetAttackTime(v, ADSR_ATTACK_SHAPE);
     }
     void SetDecay(float v)
     {

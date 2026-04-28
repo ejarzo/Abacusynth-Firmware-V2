@@ -124,8 +124,11 @@ AudioPreset *currentPreset = &additivePreset;
 
 /* Gain */
 AnalogControl gainPot;
+Line masterGainLine;
 float gain = 1.f;
+float gainTarget = 1.f;
 float prevGain = 1.f;
+uint8_t masterGainLineFinished = 1;
 
 /* Knob IDs for callbacks */
 int gainKnobId, attackKnobId, decayKnobId, sustainKnobId, releaseKnobId;
@@ -187,6 +190,11 @@ void AudioCallback(AudioHandle::InterleavingInputBuffer in,
     sig = 0.0f;
     for (size_t i = 0; i < size; i += 2)
     {
+        if (!masterGainLineFinished)
+        {
+            gain = masterGainLine.Process(&masterGainLineFinished);
+        }
+
         NextSamples(sig);
         // sig = overdrive.Process(sig);
         // filt.Process(sig);
@@ -349,8 +357,13 @@ void InitializeKnobManager()
         float newGain = 1.f - value - 0.09f;
         if (newGain < 0.02f)
             newGain = 0.0f;
-        gain = newGain;
-        LOG_F("Gain: %.2f", gain); });
+        if (fabsf(newGain - gainTarget) > 0.001f)
+        {
+            gainTarget = newGain;
+            masterGainLine.Start(gain, gainTarget, 0.03f);
+            masterGainLineFinished = 0;
+        }
+        LOG_F("Gain: %.2f", gainTarget); });
 
     // Remaining 4 knobs delegate to the active preset
     attackKnobId = hardwareManager.RegisterKnob([](float value, float delta)
@@ -408,6 +421,7 @@ int main(void)
 
     filt.Init(sample_rate);
     filt.SetFreq(11000);
+    masterGainLine.Init(sample_rate);
 
     System::Delay(500);
 

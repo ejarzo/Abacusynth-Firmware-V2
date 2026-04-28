@@ -203,6 +203,34 @@ inline float Clamp01(float value)
     return value;
 }
 
+static constexpr float ENV_MIN_ATTACK = 0.001f;
+static constexpr float ENV_MIN_DECAY = 0.001f;
+static constexpr float ENV_MIN_RELEASE = 0.002f;
+static constexpr float ENV_MAX_TIME = 5.0f;
+static constexpr float ENV_TIME_KNOB_CURVE = 2.0f;
+
+inline float envelopeKnobToTime(float value, float minTime, float maxTime = ENV_MAX_TIME)
+{
+    float normal = Clamp01(value);
+    float curved = powf(normal, ENV_TIME_KNOB_CURVE);
+    return minTime * powf(maxTime / minTime, curved);
+}
+
+inline float knobToAttackTime(float value)
+{
+    return envelopeKnobToTime(value, ENV_MIN_ATTACK);
+}
+
+inline float knobToDecayTime(float value)
+{
+    return envelopeKnobToTime(value, ENV_MIN_DECAY);
+}
+
+inline float knobToReleaseTime(float value)
+{
+    return envelopeKnobToTime(value, ENV_MIN_RELEASE);
+}
+
 uint8_t waveforms[NUM_WAVEFORMS] = {
     Oscillator::WAVE_SIN,
     Oscillator::WAVE_POLYBLEP_TRI,

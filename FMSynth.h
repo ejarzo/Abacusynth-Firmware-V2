@@ -8,6 +8,8 @@ using namespace daisy;
 using namespace daisy::seed;
 using namespace daisysp;
 
+static constexpr float FM_ENV_ATTACK_SHAPE = 0.35f;
+
 class FMSynth
 {
 public:
@@ -28,6 +30,9 @@ public:
     float lfoFreq;
     float lfoDepth;
     float prevDepth;
+    float lfoFreqTarget;
+    float lfoDepthTarget;
+    float modulationIndexTarget;
     uint8_t lfoDepthLineFinished;
     uint8_t lfoFreqLineFinished;
     uint8_t modulationIndexLineFinished;
@@ -70,6 +75,8 @@ public:
         lfreq_ = 440.f;
         lfoFreq = 0.0001f;
         lfoDepth = 0.0f;
+        lfoFreqTarget = lfoFreq;
+        lfoDepthTarget = 0.0f;
         prevDepth = 0.0f;
         // // pitchBend = 1.0f;
         ratioIndex = 0;
@@ -82,6 +89,7 @@ public:
         mod_.SetWaveform(Oscillator::WAVE_SIN);
 
         idx_ = 0.01f;
+        modulationIndexTarget = idx_;
 
         // // flt.Init(sample_rate);
         // // gainLine.Init(sample_rate);
@@ -89,7 +97,12 @@ public:
         lfoFreqLine.Init(sample_rate);
         modulationIndexLine.Init(sample_rate);
         feedbackLine.Init(sample_rate);
+        lfoDepthLineFinished = 1;
+        lfoFreqLineFinished = 1;
+        modulationIndexLineFinished = 1;
         feedbackLineFinished = 1;
+        djFilterLineFinished = 1;
+        djResonanceLineFinished = 1;
         feedback_ = 0.0f;
         smoothFeedback_ = 0.0f;
         prevModOutput_ = 0.0f;
@@ -98,13 +111,13 @@ public:
         djResonanceLine.Init(sample_rate);
 
         modIndexEnv_.Init(sample_rate, 1);
-        modIndexEnv_.SetTime(ADSR_SEG_ATTACK, 0.001f);
+        modIndexEnv_.SetAttackTime(0.001f, FM_ENV_ATTACK_SHAPE);
         modIndexEnv_.SetTime(ADSR_SEG_DECAY, 0.1f);
         modIndexEnv_.SetSustainLevel(1.0f);
         modIndexEnv_.SetTime(ADSR_SEG_RELEASE, 0.1f);
 
         feedbackEnv_.Init(sample_rate, 1);
-        feedbackEnv_.SetTime(ADSR_SEG_ATTACK, 0.001f);
+        feedbackEnv_.SetAttackTime(0.001f, FM_ENV_ATTACK_SHAPE);
         feedbackEnv_.SetTime(ADSR_SEG_DECAY, 0.1f);
         feedbackEnv_.SetSustainLevel(1.0f);
         feedbackEnv_.SetTime(ADSR_SEG_RELEASE, 0.1f);
@@ -224,9 +237,19 @@ public:
     void SetLfoFreq(float freq)
     {
         float targetDepth = fclamp(freq / 4, 0.f, 1.f);
-        lfoDepthLine.Start(lfoDepth, targetDepth, 0.1f);
+        if (fabsf(targetDepth - lfoDepthTarget) > 0.001f)
+        {
+            lfoDepthTarget = targetDepth;
+            lfoDepthLine.Start(lfoDepth, lfoDepthTarget, 0.1f);
+            lfoDepthLineFinished = 0;
+        }
         float targetFreq = freq / 10000.0;
-        lfoFreqLine.Start(lfoFreq, targetFreq, 0.1f);
+        if (fabsf(targetFreq - lfoFreqTarget) > 0.000001f)
+        {
+            lfoFreqTarget = targetFreq;
+            lfoFreqLine.Start(lfoFreq, lfoFreqTarget, 0.1f);
+            lfoFreqLineFinished = 0;
+        }
     }
 
     void SetFrequency(float freq)
@@ -252,7 +275,12 @@ public:
     void SetIndex(float index)
     {
         float targetIndex = index * kIdxScalar;
-        modulationIndexLine.Start(idx_, targetIndex, 0.1f);
+        if (fabsf(targetIndex - modulationIndexTarget) <= 0.0001f)
+            return;
+
+        modulationIndexTarget = targetIndex;
+        modulationIndexLine.Start(idx_, modulationIndexTarget, 0.1f);
+        modulationIndexLineFinished = 0;
     }
 
     /** Set operator feedback amount with smooth transition
@@ -260,7 +288,11 @@ public:
      */
     void SetFeedback(float amount)
     {
-        feedback_ = fclamp(amount, 0.0f, 1.2f);
+        float targetFeedback = fclamp(amount, 0.0f, 1.2f);
+        if (fabsf(targetFeedback - feedback_) <= 0.001f)
+            return;
+
+        feedback_ = targetFeedback;
         feedbackLine.Start(smoothFeedback_, feedback_, 0.05f);
         feedbackLineFinished = 0;
     }
@@ -279,12 +311,12 @@ public:
         envGate_ = false;
     }
 
-    void SetModIndexEnvAttack(float v) { modIndexEnv_.SetTime(ADSR_SEG_ATTACK, fmaxf(v, 0.001f)); }
+    void SetModIndexEnvAttack(float v) { modIndexEnv_.SetAttackTime(fmaxf(v, 0.001f), FM_ENV_ATTACK_SHAPE); }
     void SetModIndexEnvDecay(float v) { modIndexEnv_.SetTime(ADSR_SEG_DECAY, fmaxf(v, 0.001f)); }
     void SetModIndexEnvSustain(float v) { modIndexEnv_.SetSustainLevel(v); }
     void SetModIndexEnvRelease(float v) { modIndexEnv_.SetTime(ADSR_SEG_RELEASE, fmaxf(v, 0.002f)); }
 
-    void SetFeedbackEnvAttack(float v) { feedbackEnv_.SetTime(ADSR_SEG_ATTACK, fmaxf(v, 0.001f)); }
+    void SetFeedbackEnvAttack(float v) { feedbackEnv_.SetAttackTime(fmaxf(v, 0.001f), FM_ENV_ATTACK_SHAPE); }
     void SetFeedbackEnvDecay(float v) { feedbackEnv_.SetTime(ADSR_SEG_DECAY, fmaxf(v, 0.001f)); }
     void SetFeedbackEnvSustain(float v) { feedbackEnv_.SetSustainLevel(v); }
     void SetFeedbackEnvRelease(float v) { feedbackEnv_.SetTime(ADSR_SEG_RELEASE, fmaxf(v, 0.002f)); }
@@ -346,6 +378,7 @@ public:
     {
         float targetResonance = fclamp(resonance, 0.0f, 1.0f);
         djResonanceLine.Start(djFilter.GetResonance(), targetResonance, 0.1f);
+        djResonanceLineFinished = 0;
     }
 
     /** Get current DJ filter position */
