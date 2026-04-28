@@ -163,6 +163,46 @@ inline float mapf(float x, float in_min, float in_max, float out_min, float out_
 #define NUM_WAVEFORMS 5
 #endif
 
+#ifndef NUM_RODS
+#define NUM_RODS 3
+#endif
+
+static constexpr int ROW_EFFECT_DELAY_STATE = NUM_WAVEFORMS;
+static constexpr int FINAL_ROD_STATE_COUNT = NUM_WAVEFORMS + 1;
+
+inline bool IsLastRod(size_t rodIndex)
+{
+    return rodIndex == NUM_RODS - 1;
+}
+
+inline bool IsLastRodEffectState(size_t rodIndex, int buttonState)
+{
+    return IsLastRod(rodIndex) && buttonState >= NUM_WAVEFORMS;
+}
+
+inline bool IsDelayEffectState(size_t rodIndex, int buttonState)
+{
+    return IsLastRod(rodIndex) && buttonState == ROW_EFFECT_DELAY_STATE;
+}
+
+inline int ClampWaveformState(int buttonState)
+{
+    if (buttonState < 0)
+        return 0;
+    if (buttonState >= NUM_WAVEFORMS)
+        return NUM_WAVEFORMS - 1;
+    return buttonState;
+}
+
+inline float Clamp01(float value)
+{
+    if (value < 0.0f)
+        return 0.0f;
+    if (value > 1.0f)
+        return 1.0f;
+    return value;
+}
+
 uint8_t waveforms[NUM_WAVEFORMS] = {
     Oscillator::WAVE_SIN,
     Oscillator::WAVE_POLYBLEP_TRI,

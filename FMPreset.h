@@ -73,11 +73,15 @@ public:
         for (size_t i = 0; i < NUM_RODS; i++)
         {
             const RodState &rodState = state.rods[i];
+            if (IsDelayEffectState(i, rodState.encoderButtonState))
+                continue;
+
+            int waveformState = ClampWaveformState(rodState.encoderButtonState);
             for (size_t j = 0; j < polyphony; j++)
             {
                 fmSynths_[j].HandleSensorUpdate(
                     i, rodState.rotationSpeed, rodState.encoderValue,
-                    waveforms[rodState.encoderButtonState], rodState.normalizedRange);
+                    waveforms[waveformState], rodState.normalizedRange);
             }
         }
     }
@@ -85,22 +89,30 @@ public:
     void OnEncoderValueChange(size_t rodIndex, int value, const HardwareState &state) override
     {
         const RodState &rodState = state.rods[rodIndex];
+        if (IsDelayEffectState(rodIndex, rodState.encoderButtonState))
+            return;
+
+        int waveformState = ClampWaveformState(rodState.encoderButtonState);
         for (size_t j = 0; j < currentPolyphony_; j++)
         {
             fmSynths_[j].HandleSensorUpdate(
                 rodIndex, rodState.rotationSpeed, value,
-                waveforms[rodState.encoderButtonState], rodState.normalizedRange);
+                waveforms[waveformState], rodState.normalizedRange);
         }
     }
 
     void OnEncoderButtonChange(size_t rodIndex, int buttonState, const HardwareState &state) override
     {
         const RodState &rodState = state.rods[rodIndex];
+        if (IsDelayEffectState(rodIndex, buttonState))
+            return;
+
+        int waveformState = ClampWaveformState(buttonState);
         for (size_t j = 0; j < currentPolyphony_; j++)
         {
             fmSynths_[j].HandleSensorUpdate(
                 rodIndex, rodState.rotationSpeed, rodState.encoderValue,
-                waveforms[buttonState], rodState.normalizedRange);
+                waveforms[waveformState], rodState.normalizedRange);
         }
     }
 

@@ -29,10 +29,19 @@ class AdditivePreset : public AudioPreset
 {
 private:
     RodOscillators<MAX_POLYPHONY> rodOscillators_[NUM_RODS];
+    int rowStates_[NUM_RODS];
+    RodDelayEffect delayEffect_;
+    bool delayEnabled_;
     VoiceManager<MAX_POLYPHONY> *voiceManager_;
 
 public:
-    AdditivePreset() : voiceManager_(nullptr) {}
+    AdditivePreset() : delayEnabled_(false), voiceManager_(nullptr)
+    {
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            rowStates_[i] = 0;
+        }
+    }
     ~AdditivePreset() {}
 
     void SetVoiceManager(VoiceManager<MAX_POLYPHONY> *vm) { voiceManager_ = vm; }
@@ -43,16 +52,33 @@ public:
         {
             rodOscillators_[i].Init(sample_rate);
         }
+        delayEffect_.Init(sample_rate);
     }
 
     float NextSample(float *amps, size_t polyphony, bool isMidiMode) override
     {
         float result = 0.0f;
+        size_t activeOscillatorCount = 0;
         for (size_t i = 0; i < NUM_RODS; i++)
         {
+            if (IsDelayEffectState(i, rowStates_[i]))
+                continue;
+
             result += rodOscillators_[i].Process(amps);
+            activeOscillatorCount++;
         }
-        return result / NUM_RODS;
+
+        if (activeOscillatorCount > 0)
+        {
+            result /= activeOscillatorCount;
+        }
+
+        if (delayEnabled_)
+        {
+            result = delayEffect_.Process(result);
+        }
+
+        return result;
     }
 
     void ProcessSensors(const HardwareState &state, size_t polyphony) override
@@ -60,6 +86,21 @@ public:
         for (size_t i = 0; i < NUM_RODS; i++)
         {
             const RodState &rodState = state.rods[i];
+            rowStates_[i] = rodState.encoderButtonState;
+            if (IsDelayEffectState(i, rodState.encoderButtonState))
+            {
+                delayEnabled_ = true;
+                delayEffect_.SetDelayTimeFromRange(rodState.normalizedRange);
+                delayEffect_.SetMixFromEncoder(rodState.encoderValue);
+                delayEffect_.SetFeedbackFromRotation(rodState.rotationSpeed);
+                continue;
+            }
+
+            if (IsLastRod(i))
+            {
+                delayEnabled_ = false;
+            }
+
             rodOscillators_[i].SetLfoFreq(rodState.rotationSpeed);
             rodOscillators_[i].SetRange(rodState.normalizedRange);
         }
@@ -67,24 +108,52 @@ public:
 
     void OnEncoderValueChange(size_t rodIndex, int value, const HardwareState &state) override
     {
+        if (IsDelayEffectState(rodIndex, state.rods[rodIndex].encoderButtonState))
+        {
+            delayEffect_.SetMixFromEncoder(value);
+            return;
+        }
+
         rodOscillators_[rodIndex].SetDetune(0.0f);
         rodOscillators_[rodIndex].SetHarmonic(value);
     }
 
     void OnEncoderButtonChange(size_t rodIndex, int buttonState, const HardwareState &state) override
     {
-        if (buttonState > 3)
+        rowStates_[rodIndex] = buttonState;
+        if (IsDelayEffectState(rodIndex, buttonState))
+        {
+            const RodState &rodState = state.rods[rodIndex];
+            delayEnabled_ = true;
+            delayEffect_.SetDelayTimeFromRange(rodState.normalizedRange);
+            delayEffect_.SetMixFromEncoder(rodState.encoderValue);
+            delayEffect_.SetFeedbackFromRotation(rodState.rotationSpeed);
+            return;
+        }
+
+        if (IsLastRod(rodIndex))
+        {
+            delayEnabled_ = false;
+        }
+
+        int waveformState = ClampWaveformState(buttonState);
+        if (waveformState > 3)
         {
             rodOscillators_[rodIndex].SetNoise(true);
         }
         else
         {
-            rodOscillators_[rodIndex].SetOscWaveform(waveforms[buttonState]);
+            rodOscillators_[rodIndex].SetOscWaveform(waveforms[waveformState]);
         }
     }
 
     void OnHeldEncoderValueChange(size_t rodIndex, int value) override
     {
+        if (IsDelayEffectState(rodIndex, rowStates_[rodIndex]))
+        {
+            return;
+        }
+
         const int DETUNE_MIN_CENTS = -100;
         const int DETUNE_MAX_CENTS = 100;
         int clampedValue = value;
@@ -97,6 +166,12 @@ public:
 
     void OnLongPress(size_t rodIndex) override
     {
+        if (IsDelayEffectState(rodIndex, rowStates_[rodIndex]))
+        {
+            delayEffect_.ToggleWriteSaturation();
+            return;
+        }
+
         rodOscillators_[rodIndex].IncrementLfoTarget();
     }
 

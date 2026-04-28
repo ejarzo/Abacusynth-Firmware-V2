@@ -419,7 +419,9 @@ int main(void)
                                                     { currentPreset->OnEncoderButtonRelease(rodIndex, heldEncoderValueChanged); });
 
     hardwareManager.SetLongPressCallback([](size_t rodIndex)
-                                         { currentPreset->OnLongPress(rodIndex); });
+                                         {
+        hardwareManager.InverseBlinkStatusLed();
+        currentPreset->OnLongPress(rodIndex); });
 
     hardwareManager.SetEncoderValueChangeCallback([](size_t rodIndex, int encoderValue)
                                                   { currentPreset->OnEncoderValueChange(rodIndex, encoderValue, hardwareManager.GetState()); });

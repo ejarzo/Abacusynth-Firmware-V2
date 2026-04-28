@@ -45,6 +45,7 @@ private:
 
     int encoderVal = 0;
     int waveformIndex = 0;
+    int waveformStateCount = NUM_WAVEFORMS;
 
     int prevLongPress = 0;
     int longPress = 0;
@@ -147,7 +148,13 @@ public:
 
     void SetWaveformIndex(int newIndex)
     {
-        waveformIndex = newIndex;
+        waveformIndex = (newIndex % waveformStateCount + waveformStateCount) % waveformStateCount;
+    };
+
+    void SetWaveformStateCount(int stateCount)
+    {
+        waveformStateCount = stateCount < 1 ? NUM_WAVEFORMS : stateCount;
+        SetWaveformIndex(waveformIndex);
     };
 
     int GetWaveformIndex()
@@ -199,7 +206,7 @@ public:
         if (canUpdateWaveform)
         {
             waveformIndex += rodEncoder.FallingEdge();
-            waveformIndex = (waveformIndex % NUM_WAVEFORMS + NUM_WAVEFORMS) % NUM_WAVEFORMS;
+            waveformIndex = (waveformIndex % waveformStateCount + waveformStateCount) % waveformStateCount;
         }
 
         prevLongPress = longPress;

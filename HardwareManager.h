@@ -14,11 +14,12 @@
 
 #include "daisy_seed.h"
 #include "daisysp.h"
+#include "./utils.h"
 #include "./RodSensors.h"
 #include "./DistanceSensorManager.h"
 #include "./KnobManager.h"
-#include "./utils.h"
 #include <functional>
+#include <stdint.h>
 
 using namespace daisy;
 using namespace daisy::seed;
@@ -61,6 +62,8 @@ using namespace daisysp;
 #define PIN_ENC_4_BTN 27
 
 #define PIN_MODE_SW 28
+
+#define PIN_STATUS_LED 24
 #endif
 
 // Hardware state structure
@@ -130,10 +133,66 @@ private:
     int knobUpdateCounter_;
     static constexpr int DISTANCE_SENSOR_UPDATE_INTERVAL = 2000;
     static constexpr int KNOB_UPDATE_INTERVAL = 32;
+    static constexpr uint32_t STATUS_LED_DEFAULT_OFF_MS = 60;
+    static constexpr uint32_t STATUS_LED_DEFAULT_ON_MS = 80;
+
+    // Built-in and external status LEDs are normally on; inverse blink briefly turns them off.
+    dsy_gpio statusLed_;
+    bool statusLedBlinkActive_;
+    bool statusLedBlinkOffPhase_;
+    uint8_t statusLedBlinksRemaining_;
+    uint32_t statusLedNextTransitionMs_;
+    uint32_t statusLedOffMs_;
+    uint32_t statusLedOnMs_;
+
+    void SetStatusLed(bool state)
+    {
+        if (hw_ == nullptr)
+            return;
+
+        hw_->SetLed(state);
+        dsy_gpio_write(&statusLed_, state);
+    }
+
+    void ProcessStatusLedBlink()
+    {
+        if (!statusLedBlinkActive_ || hw_ == nullptr)
+            return;
+
+        uint32_t now = System::GetNow();
+        if (static_cast<int32_t>(now - statusLedNextTransitionMs_) < 0)
+            return;
+
+        if (statusLedBlinkOffPhase_)
+        {
+            SetStatusLed(true);
+            statusLedBlinkOffPhase_ = false;
+
+            if (statusLedBlinksRemaining_ > 0)
+                statusLedBlinksRemaining_--;
+
+            if (statusLedBlinksRemaining_ == 0)
+            {
+                statusLedBlinkActive_ = false;
+                return;
+            }
+
+            statusLedNextTransitionMs_ = now + statusLedOnMs_;
+            return;
+        }
+
+        SetStatusLed(false);
+        statusLedBlinkOffPhase_ = true;
+        statusLedNextTransitionMs_ = now + statusLedOffMs_;
+    }
 
 public:
     HardwareManager()
-        : hw_(nullptr), distanceSensorUpdateCounter_(0), knobUpdateCounter_(0)
+        : hw_(nullptr), distanceSensorUpdateCounter_(0), knobUpdateCounter_(0),
+          statusLedBlinkActive_(false), statusLedBlinkOffPhase_(false),
+          statusLedBlinksRemaining_(0), statusLedNextTransitionMs_(0),
+          statusLedOffMs_(STATUS_LED_DEFAULT_OFF_MS),
+          statusLedOnMs_(STATUS_LED_DEFAULT_ON_MS)
     {
         // Initialize state
         for (size_t i = 0; i < NUM_RODS; i++)
@@ -166,6 +225,12 @@ public:
     {
         hw_ = hw;
 
+        statusLed_.pin = hw_->GetPin(PIN_STATUS_LED);
+        statusLed_.mode = DSY_GPIO_MODE_OUTPUT_PP;
+        statusLed_.pull = DSY_GPIO_NOPULL;
+        dsy_gpio_init(&statusLed_);
+        SetStatusLed(true);
+
         // Initialize distance sensors
         distanceSensorManager_.Init(hw);
 
@@ -179,6 +244,7 @@ public:
         rodSensors_[2].Init(3, hw->GetPin(PIN_BREAKBEAM_IN_3),
                             hw->GetPin(PIN_ENC_3_A), hw->GetPin(PIN_ENC_3_B),
                             hw->GetPin(PIN_ENC_3_BTN));
+        rodSensors_[NUM_RODS - 1].SetWaveformStateCount(FINAL_ROD_STATE_COUNT);
 
         // Setup ADC for knobs and mode switch
         const int numAdcChannels = 6;
@@ -249,9 +315,27 @@ public:
         encoderButtonReleaseCallback_ = callback;
     }
 
+    void InverseBlinkStatusLed(uint8_t blinkCount = 1,
+                               uint32_t offMs = STATUS_LED_DEFAULT_OFF_MS,
+                               uint32_t onMs = STATUS_LED_DEFAULT_ON_MS)
+    {
+        if (hw_ == nullptr || blinkCount == 0)
+            return;
+
+        statusLedBlinkActive_ = true;
+        statusLedBlinkOffPhase_ = true;
+        statusLedBlinksRemaining_ = blinkCount;
+        statusLedOffMs_ = offMs;
+        statusLedOnMs_ = onMs;
+        statusLedNextTransitionMs_ = System::GetNow() + statusLedOffMs_;
+        SetStatusLed(false);
+    }
+
     // Process hardware updates (call this in main loop)
     void Process()
     {
+        ProcessStatusLedBlink();
+
         // Process rod sensors (always update)
         for (size_t i = 0; i < NUM_RODS; i++)
         {

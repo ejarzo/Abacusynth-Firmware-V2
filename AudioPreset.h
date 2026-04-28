@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "daisysp.h"
+#include "./utils.h"
 #include <cstddef>
 
 namespace daisy
@@ -21,6 +23,273 @@ namespace daisy
 }
 
 struct HardwareState;
+
+class RodDelayEffect
+{
+private:
+    static constexpr size_t MAX_DELAY_SAMPLES = 24000;
+    static constexpr float MIN_DELAY_SECONDS = 0.04f;
+    static constexpr float MAX_DELAY_SECONDS = 0.5f;
+    static constexpr float MAX_FEEDBACK = 0.88f;
+    static constexpr float TWO_PI = 6.28318530718f;
+
+    daisysp::DelayLine<float, MAX_DELAY_SAMPLES> delay_;
+    float sampleRate_;
+    float currentDelaySamples_;
+    float targetDelaySamples_;
+    float feedback_;
+    float mix_;
+    float targetMix_;
+    float feedbackFilter_;
+    float feedbackFilterCoeff_;
+    float drive_;
+    float feedbackSaturationAmount_;
+    float writeSaturationAmount_;
+    float writeSaturationDrive_;
+    float modulationDepthSamples_;
+    float modulationRate_;
+    float targetRange_;
+    float smoothedRange_;
+    float previousRange_;
+    float rangeMovement_;
+    float sinZ_;
+    float cosZ_;
+    int mixStep_;
+    int lastMixEncoderValue_;
+    uint32_t lfoNormalizeCounter_;
+    bool previousRangeInitialized_;
+    bool mixEncoderInitialized_;
+    bool writeSaturationEnabled_;
+
+public:
+    RodDelayEffect()
+        : sampleRate_(48000.0f),
+          currentDelaySamples_(4800.0f),
+          targetDelaySamples_(4800.0f),
+          feedback_(0.0f),
+          mix_(0.0f),
+          targetMix_(0.0f),
+          feedbackFilter_(0.0f),
+          feedbackFilterCoeff_(0.08f),
+          drive_(1.0f),
+          feedbackSaturationAmount_(0.0f),
+          writeSaturationAmount_(0.0f),
+          writeSaturationDrive_(1.0f),
+          modulationDepthSamples_(0.0f),
+          modulationRate_(0.15f),
+          targetRange_(0.25f),
+          smoothedRange_(0.25f),
+          previousRange_(0.25f),
+          rangeMovement_(0.0f),
+          sinZ_(0.0f),
+          cosZ_(1.0f),
+          mixStep_(0),
+          lastMixEncoderValue_(0),
+          lfoNormalizeCounter_(0),
+          previousRangeInitialized_(false),
+          mixEncoderInitialized_(false),
+          writeSaturationEnabled_(false)
+    {
+    }
+
+    void Init(float sampleRate)
+    {
+        sampleRate_ = sampleRate;
+        delay_.Init();
+        feedbackFilter_ = 0.0f;
+        sinZ_ = 0.0f;
+        cosZ_ = 1.0f;
+        lfoNormalizeCounter_ = 0;
+        targetRange_ = 0.25f;
+        smoothedRange_ = 0.25f;
+        previousRange_ = 0.25f;
+        rangeMovement_ = 0.0f;
+        previousRangeInitialized_ = false;
+        mixStep_ = 0;
+        lastMixEncoderValue_ = 0;
+        mixEncoderInitialized_ = false;
+        writeSaturationEnabled_ = false;
+        ApplyWriteSaturationMode();
+        SetDelayTimeFromRange(0.25f);
+        currentDelaySamples_ = targetDelaySamples_;
+        SetMixFromEncoder(0);
+        SetFeedbackFromRotation(0.0f);
+    }
+
+    float Process(float input)
+    {
+        UpdateSmoothedRange();
+        mix_ += (targetMix_ - mix_) * 0.001f;
+        currentDelaySamples_ += (targetDelaySamples_ - currentDelaySamples_) * 0.001f;
+        rangeMovement_ *= 0.9995f;
+        modulationDepthSamples_ = sampleRate_ * (0.00002f + rangeMovement_ * 0.00125f);
+        modulationRate_ = 0.12f + rangeMovement_ * 1.6f;
+
+        float lfoIncrement = TWO_PI * modulationRate_ / sampleRate_;
+        sinZ_ = sinZ_ + lfoIncrement * cosZ_;
+        cosZ_ = cosZ_ - lfoIncrement * sinZ_;
+        NormalizeLfo();
+
+        float modulatedDelay = currentDelaySamples_ + sinZ_ * modulationDepthSamples_;
+        if (modulatedDelay < 1.0f)
+            modulatedDelay = 1.0f;
+        if (modulatedDelay > MAX_DELAY_SAMPLES - 1)
+            modulatedDelay = MAX_DELAY_SAMPLES - 1;
+
+        delay_.SetDelay(modulatedDelay);
+        float delayed = delay_.Read();
+
+        feedbackFilter_ += (delayed - feedbackFilter_) * feedbackFilterCoeff_;
+        float driven = SaturateFeedback(feedbackFilter_);
+        delay_.Write(SaturateWrite(input + driven * feedback_));
+
+        return input * (1.0f - mix_) + delayed * mix_;
+    }
+
+    void SetMix(float normalizedRange)
+    {
+        targetMix_ = Clamp01(normalizedRange);
+    }
+
+    void SetMixFromEncoder(int encoderValue)
+    {
+        int step = (encoderValue % 10 + 10) % 10;
+        if (!mixEncoderInitialized_)
+        {
+            mixStep_ = step;
+            lastMixEncoderValue_ = step;
+            mixEncoderInitialized_ = true;
+        }
+        else
+        {
+            int delta = step - lastMixEncoderValue_;
+            if (delta > 5)
+                delta -= 10;
+            else if (delta < -5)
+                delta += 10;
+
+            mixStep_ += delta;
+            if (mixStep_ < 0)
+                mixStep_ = 0;
+            if (mixStep_ > 9)
+                mixStep_ = 9;
+
+            lastMixEncoderValue_ = step;
+        }
+
+        SetMix(static_cast<float>(mixStep_) / 9.0f);
+    }
+
+    void SetDelayTimeFromRange(float normalizedRange)
+    {
+        float normal = Clamp01(normalizedRange);
+        targetRange_ = normal;
+
+        if (!previousRangeInitialized_)
+        {
+            smoothedRange_ = normal;
+            previousRange_ = normal;
+            targetDelaySamples_ = RangeToDelaySamples(normal);
+            previousRangeInitialized_ = true;
+        }
+    }
+
+    void SetFeedbackFromRotation(float rotationSpeed)
+    {
+        float normal = Clamp01(rotationSpeed / 4.0f);
+        float feedbackCurve = normal * normal * (3.0f - 2.0f * normal);
+        feedback_ = feedbackCurve * MAX_FEEDBACK;
+        drive_ = 1.0f + normal * 0.45f;
+        feedbackSaturationAmount_ = feedbackCurve * 0.35f;
+        feedbackFilterCoeff_ = 0.12f + normal * 0.08f;
+    }
+
+    void ToggleWriteSaturation()
+    {
+        writeSaturationEnabled_ = !writeSaturationEnabled_;
+        ApplyWriteSaturationMode();
+    }
+
+    void ApplyWriteSaturationMode()
+    {
+        if (writeSaturationEnabled_)
+        {
+            writeSaturationAmount_ = 0.34f;
+            writeSaturationDrive_ = 2.4f;
+        }
+        else
+        {
+            writeSaturationAmount_ = 0.035f;
+            writeSaturationDrive_ = 1.05f;
+        }
+    }
+
+    float SaturateFeedback(float value)
+    {
+        if (feedbackSaturationAmount_ <= 0.0f)
+            return value;
+
+        float clipped = SoftClip(value * drive_) / drive_;
+        return value * (1.0f - feedbackSaturationAmount_) + clipped * feedbackSaturationAmount_;
+    }
+
+    float SaturateWrite(float value)
+    {
+        if (writeSaturationAmount_ <= 0.0f)
+            return value;
+
+        float clipped = SoftClip(value * writeSaturationDrive_) / writeSaturationDrive_;
+        return value * (1.0f - writeSaturationAmount_) + clipped * writeSaturationAmount_;
+    }
+
+    float SoftClip(float value)
+    {
+        return value / (1.0f + fabsf(value));
+    }
+
+    void UpdateSmoothedRange()
+    {
+        smoothedRange_ += (targetRange_ - smoothedRange_) * 0.00025f;
+        float rangeDelta = fabsf(smoothedRange_ - previousRange_);
+        previousRange_ = smoothedRange_;
+
+        float movement = Clamp01(rangeDelta * 9000.0f);
+        if (movement > rangeMovement_)
+            rangeMovement_ = movement;
+
+        targetDelaySamples_ = RangeToDelaySamples(smoothedRange_);
+    }
+
+    float RangeToDelaySamples(float normalizedRange)
+    {
+        float delaySeconds = MIN_DELAY_SECONDS + (MAX_DELAY_SECONDS - MIN_DELAY_SECONDS) * Clamp01(normalizedRange);
+        float delaySamples = delaySeconds * sampleRate_;
+        if (delaySamples > MAX_DELAY_SAMPLES - 1)
+            delaySamples = MAX_DELAY_SAMPLES - 1;
+        return delaySamples;
+    }
+
+    void NormalizeLfo()
+    {
+        lfoNormalizeCounter_++;
+        if (lfoNormalizeCounter_ < 512)
+            return;
+
+        lfoNormalizeCounter_ = 0;
+        float magnitude = sinZ_ * sinZ_ + cosZ_ * cosZ_;
+        if (magnitude > 0.0f)
+        {
+            float scale = 1.0f / sqrtf(magnitude);
+            sinZ_ *= scale;
+            cosZ_ *= scale;
+        }
+        else
+        {
+            sinZ_ = 0.0f;
+            cosZ_ = 1.0f;
+        }
+    }
+};
 
 class AudioPreset
 {
