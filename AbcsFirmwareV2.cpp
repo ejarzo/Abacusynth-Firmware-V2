@@ -43,6 +43,14 @@
 
 #define MIN_RANGE 10.f
 #define MAX_RANGE 120.f
+#define MODE_ADDITIVE_DEFAULT 0
+#define MODE_SUPERSAW 1
+#define MODE_OCTAVE_ORGAN 2
+#define MODE_FIFTHS_DRONE 3
+#define MODE_DIRTY_UNISON 4
+#define MODE_BELL_PARTIAL 5
+#define MODE_NOISE_TOPPER 6
+#define MODE_FM 8
 
 // Include utils.h first since RodOscillators.h needs functions from it
 #include "./utils.h"
@@ -141,6 +149,50 @@ size_t currentPolyphony = MAX_POLYPHONY;
 bool IsMidiModeSwitchOn()
 {
     return hardwareManager.IsMidiModeSwitchOn();
+}
+
+void ApplySynthMode(int mode)
+{
+    if (mode == MODE_FM)
+    {
+        additivePreset.SetConfig(AdditivePreset::DefaultConfig());
+        currentPreset = &fmPreset;
+        return;
+    }
+
+    currentPreset = &additivePreset;
+    if (mode == MODE_SUPERSAW)
+    {
+        additivePreset.SetConfig(AdditivePreset::SuperSawConfig());
+        return;
+    }
+    if (mode == MODE_OCTAVE_ORGAN)
+    {
+        additivePreset.SetConfig(AdditivePreset::HollowPwmConfig());
+        return;
+    }
+    if (mode == MODE_FIFTHS_DRONE)
+    {
+        additivePreset.SetConfig(AdditivePreset::FifthsDroneConfig());
+        return;
+    }
+    if (mode == MODE_DIRTY_UNISON)
+    {
+        additivePreset.SetConfig(AdditivePreset::DirtyUnisonConfig());
+        return;
+    }
+    if (mode == MODE_BELL_PARTIAL)
+    {
+        additivePreset.SetConfig(AdditivePreset::BellPartialConfig());
+        return;
+    }
+    if (mode == MODE_NOISE_TOPPER)
+    {
+        additivePreset.SetConfig(AdditivePreset::NoiseTopperConfig());
+        return;
+    }
+
+    additivePreset.SetConfig(AdditivePreset::DefaultConfig());
 }
 
 void SetPolyphony(size_t newPolyphony)
@@ -441,6 +493,7 @@ int main(void)
     fmPreset.SetHardwareManager(&hardwareManager);
     fmPreset.Init(sample_rate, &hw);
     // fmSynths2[i].Init(sample_rate, &hw);
+    ApplySynthMode(hardwareManager.GetMode());
 
     filt.Init(sample_rate);
     filt.SetFreq(11000);
@@ -530,10 +583,7 @@ int main(void)
         int newMode = hardwareManager.GetMode();
         if (newMode != prevMode)
         {
-            if (newMode == 2)
-                currentPreset = &fmPreset;
-            else
-                currentPreset = &additivePreset;
+            ApplySynthMode(newMode);
             prevMode = newMode;
         }
 

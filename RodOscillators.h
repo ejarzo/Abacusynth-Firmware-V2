@@ -1,6 +1,7 @@
 // #include "daisy_seed.h"
 #include "daisysp.h"
 #include <math.h>
+#include <stdlib.h>
 
 using namespace daisy;
 using namespace daisysp;
@@ -47,6 +48,7 @@ private:
     float gainTarget;
     float lfoDepthTarget;
     float lfoFreqTarget;
+    float lfoMaxDepths[NUM_LFO_TARGETS];
     float filterCutoffTarget;
     float oscAmps[max_polyphony];
     float oscAmpTargets[max_polyphony];
@@ -57,6 +59,13 @@ private:
     uint8_t ampLineFinished[max_polyphony];
 
     bool isNoise = false;
+
+    float GetLfoMaxDepth() const
+    {
+        if (lfoTarget >= NUM_LFO_TARGETS)
+            return 1.0f;
+        return lfoMaxDepths[lfoTarget];
+    }
 
     /*
       Efficient LFO
@@ -118,6 +127,11 @@ public:
         lfoDepth = 0.0f;
         lfoFreqTarget = 0.0f;
         lfoDepthTarget = 0.0f;
+        for (size_t i = 0; i < NUM_LFO_TARGETS; i++)
+        {
+            lfoMaxDepths[i] = 1.0f;
+        }
+        lfoMaxDepths[0] = 0.8f; // Keep vibrato/pitch variation a bit subtler than tremolo.
         prevDepth = 0.0f;
         pitchBend = 1.0f;
 
@@ -149,6 +163,15 @@ public:
     void SetCurrentPolyphony(size_t numVoices)
     {
         currentPolyphony = numVoices;
+    }
+
+    void RandomizePhase()
+    {
+        for (size_t i = 0; i < max_polyphony; i++)
+        {
+            float phase = (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)) * TWOPI_F;
+            oscillators[i].Reset(phase);
+        }
     }
 
     float Process(float amps[max_polyphony])
@@ -255,6 +278,14 @@ public:
     void SetLfoTarget(int target)
     {
         lfoTarget = target;
+        float maxDepth = GetLfoMaxDepth();
+        if (lfoDepthTarget > maxDepth)
+        {
+            lfoDepthTarget = maxDepth;
+            lfoDepthLine.Start(lfoDepth, lfoDepthTarget, 0.1f);
+            lfoDepthLineFinished = 0;
+        }
+
         if (lfoTarget == 0)
         {
             return;
@@ -287,6 +318,20 @@ public:
         lfoTarget++;
         lfoTarget = (lfoTarget % NUM_LFO_TARGETS + NUM_LFO_TARGETS) % NUM_LFO_TARGETS;
         SetLfoTarget(lfoTarget);
+    }
+
+    void SetLfoMaxDepth(int target, float maxDepth)
+    {
+        if (target < 0 || target >= NUM_LFO_TARGETS)
+            return;
+
+        lfoMaxDepths[target] = fclamp(maxDepth, 0.0f, 1.0f);
+        if (target == lfoTarget && lfoDepthTarget > lfoMaxDepths[target])
+        {
+            lfoDepthTarget = lfoMaxDepths[target];
+            lfoDepthLine.Start(lfoDepth, lfoDepthTarget, 0.1f);
+            lfoDepthLineFinished = 0;
+        }
     }
 
     void SetHarmonic(int harmonic)
@@ -341,7 +386,7 @@ public:
         // SetLfoDepth(fclamp(freq / 4, 0.f, 1.f));
 
         // lfoDepth = fclamp(freq / 4, 0.f, 1.f);
-        float targetDepth = fclamp(freq / 4, 0.f, 1.f);
+        float targetDepth = fclamp(freq / 4, 0.f, GetLfoMaxDepth());
         if (fabsf(targetDepth - lfoDepthTarget) > 0.001f)
         {
             lfoDepthTarget = targetDepth;
