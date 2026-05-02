@@ -30,6 +30,11 @@ private:
     uint8_t range = 0;
     int activeIndex = 0;
 
+    // Per-sensor calibration. If a rod cannot reach full normalized range,
+    // lower that sensor's max until its physical max maps to 1.0.
+    float rangeMin_[NUM_SENSORS] = {MIN_RANGE, MIN_RANGE, MIN_RANGE};
+    float rangeMax_[NUM_SENSORS] = {105.0f, MAX_RANGE, MAX_RANGE};
+
     void tcaselect(uint8_t i)
     {
         if (i > 7)
@@ -84,7 +89,7 @@ public:
             tcaselect(i);
             // hw->PrintLine("Init sensor %d", i);
             vl[i].Init(_hw, &_i2c);
-            bool res = vl[i].Begin();
+            vl[i].Begin();
             // if (!res)
             // {
             //     hw->PrintLine("Error setting up");
@@ -97,7 +102,20 @@ public:
     }
     float GetNormalizedRange(int idx)
     {
-        return vl[idx].GetNormalizedRange();
+        if (idx < 0 || idx >= NUM_SENSORS)
+            return 0.0f;
+
+        float rawRange = vl[idx].GetAverageRange();
+        float clampedRange = constrain(rawRange, rangeMin_[idx], rangeMax_[idx]);
+        return mapf(clampedRange, rangeMin_[idx], rangeMax_[idx], 0.f, 1.f);
+    }
+    void SetCalibration(int idx, float minRange, float maxRange)
+    {
+        if (idx < 0 || idx >= NUM_SENSORS || maxRange <= minRange)
+            return;
+
+        rangeMin_[idx] = minRange;
+        rangeMax_[idx] = maxRange;
     }
     void UpdateRanges()
     {

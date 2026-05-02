@@ -255,7 +255,7 @@ public:
   {
     hw = _hw;
     _i2c = i2c;
-    for (size_t i = 0; i < numReadings; i++)
+    for (int i = 0; i < numReadings; i++)
     {
       ranges[i] = 0;
     }
@@ -283,16 +283,19 @@ public:
   {
     return range;
   }
-  float GetNormalizedRange()
+  float GetAverageRange()
   {
     int sum = 0;
-    for (size_t i = 0; i < numReadings; i++)
+    for (int i = 0; i < numReadings; i++)
     {
       sum += ranges[i];
     }
 
-    float avg = sum / float(numReadings);
-
+    return sum / float(numReadings);
+  }
+  float GetNormalizedRange()
+  {
+    float avg = GetAverageRange();
     float normalizedRange = constrain(avg, MIN_RANGE, MAX_RANGE);
     return mapf(normalizedRange, MIN_RANGE, MAX_RANGE, 0.f, 1.f);
   }

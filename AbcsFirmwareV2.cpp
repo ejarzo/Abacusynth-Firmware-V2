@@ -50,7 +50,7 @@
 #define MODE_DIRTY_UNISON 4
 #define MODE_BELL_PARTIAL 5
 #define MODE_NOISE_TOPPER 6
-#define MODE_FM 8
+#define MODE_SINE_RODS 8
 
 // Include utils.h first since RodOscillators.h needs functions from it
 #include "./utils.h"
@@ -70,6 +70,182 @@
 using namespace daisy;
 using namespace daisy::seed;
 using namespace daisysp;
+
+class SineRodPreset : public AudioPreset
+{
+private:
+    enum QuantizeMode
+    {
+        QUANTIZE_OFF = 0,
+        QUANTIZE_CHROMATIC = 1,
+        QUANTIZE_INTERNAL_SCALE = 2,
+        NUM_QUANTIZE_MODES = 3,
+    };
+
+    Oscillator oscillators_[NUM_RODS][MAX_POLYPHONY];
+    VoiceManager<MAX_POLYPHONY> *voiceManager_;
+    float rodLevels_[NUM_RODS];
+    float rodLevelTargets_[NUM_RODS];
+    float rodFreqs_[NUM_RODS];
+    float rodFreqTargets_[NUM_RODS];
+    float pitchBend_;
+    size_t currentPolyphony_;
+    QuantizeMode quantizeMode_;
+
+    static constexpr float ROTATION_VOLUME_MIN_RPS = 0.08f;
+    static constexpr float ROTATION_VOLUME_MAX_RPS = 12.0f;
+    static constexpr float ROD_FOURTH_RATIO = 1.3348398f; // 2^(5/12), like adjacent bass guitar strings.
+
+    float QuantizeMidiNote(float midiNote) const
+    {
+        if (quantizeMode_ == QUANTIZE_OFF)
+        {
+            return midiNote;
+        }
+
+        if (quantizeMode_ == QUANTIZE_CHROMATIC)
+        {
+            return floorf(midiNote + 0.5f);
+        }
+
+        int nearest = scale[0];
+        float nearestDistance = fabsf(midiNote - static_cast<float>(nearest));
+        for (size_t i = 1; i < NUM_NOTES; i++)
+        {
+            float distance = fabsf(midiNote - static_cast<float>(scale[i]));
+            if (distance < nearestDistance)
+            {
+                nearest = scale[i];
+                nearestDistance = distance;
+            }
+        }
+        return static_cast<float>(nearest);
+    }
+
+    float RangeToFrequency(float normalizedRange, size_t rodIndex) const
+    {
+        float normal = Clamp01(normalizedRange);
+        float midiNote = 26.0f + normal * 47.0f;
+        float freq = mtof(QuantizeMidiNote(midiNote));
+        for (size_t i = 0; i < rodIndex; i++)
+        {
+            freq *= ROD_FOURTH_RATIO;
+        }
+        return freq;
+    }
+
+    float RotationToLevel(float rotationSpeed) const
+    {
+        float normal = (rotationSpeed - ROTATION_VOLUME_MIN_RPS) /
+                       (ROTATION_VOLUME_MAX_RPS - ROTATION_VOLUME_MIN_RPS);
+        return Clamp01(normal);
+    }
+
+public:
+    SineRodPreset()
+        : voiceManager_(nullptr),
+          pitchBend_(1.0f),
+          currentPolyphony_(MAX_POLYPHONY),
+          quantizeMode_(QUANTIZE_OFF)
+    {
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            rodLevels_[i] = 0.0f;
+            rodLevelTargets_[i] = 0.0f;
+            rodFreqs_[i] = mtof(50);
+            rodFreqTargets_[i] = mtof(50);
+        }
+    }
+
+    void SetVoiceManager(VoiceManager<MAX_POLYPHONY> *vm) { voiceManager_ = vm; }
+
+    void Init(float sample_rate, DaisySeed *hw) override
+    {
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            for (size_t j = 0; j < MAX_POLYPHONY; j++)
+            {
+                oscillators_[i][j].Init(sample_rate);
+                oscillators_[i][j].SetWaveform(Oscillator::WAVE_SIN);
+                oscillators_[i][j].SetAmp(1.0f);
+                oscillators_[i][j].SetFreq(rodFreqs_[i]);
+            }
+        }
+    }
+
+    float NextSample(float *amps, size_t polyphony, bool isMidiMode) override
+    {
+        float result = 0.0f;
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            rodLevels_[i] += (rodLevelTargets_[i] - rodLevels_[i]) * 0.001f;
+            rodFreqs_[i] += (rodFreqTargets_[i] - rodFreqs_[i]) * 0.001f;
+
+            float rodSignal = 0.0f;
+            for (size_t j = 0; j < polyphony; j++)
+            {
+                oscillators_[i][j].SetFreq(rodFreqs_[i] * pitchBend_);
+                rodSignal += oscillators_[i][j].Process() * amps[j];
+            }
+
+            result += rodSignal * rodLevels_[i];
+        }
+
+        return result * (0.75f / static_cast<float>(NUM_RODS));
+    }
+
+    void ProcessSensors(const HardwareState &state, size_t polyphony) override
+    {
+        for (size_t i = 0; i < NUM_RODS; i++)
+        {
+            rodLevelTargets_[i] = RotationToLevel(state.rods[i].rotationSpeed);
+            rodFreqTargets_[i] = RangeToFrequency(state.rods[i].normalizedRange, i);
+        }
+    }
+
+    void OnEncoderValueChange(size_t rodIndex, int value, const HardwareState &state) override {}
+    void OnEncoderButtonChange(size_t rodIndex, int buttonState, const HardwareState &state) override {}
+    void OnHeldEncoderValueChange(size_t rodIndex, int value) override {}
+
+    void OnLongPress(size_t rodIndex) override
+    {
+        quantizeMode_ = static_cast<QuantizeMode>((quantizeMode_ + 1) % NUM_QUANTIZE_MODES);
+    }
+
+    void OnKnobChange(int knobIndex, float value, float delta, bool isMidiMode) override
+    {
+        if (!isMidiMode || voiceManager_ == nullptr)
+            return;
+
+        switch (knobIndex)
+        {
+        case 0: voiceManager_->SetAttack(knobToAttackTime(value)); break;
+        case 1: voiceManager_->SetDecay(knobToDecayTime(value)); break;
+        case 2: voiceManager_->SetSustain(value); break;
+        case 3: voiceManager_->SetRelease(knobToReleaseTime(value)); break;
+        }
+    }
+
+    void OnNoteOn(size_t voiceIndex, float freq, size_t polyphony) override {}
+
+    void OnPitchBend(float multiplier) override
+    {
+        pitchBend_ = multiplier;
+    }
+
+    void OnMidiModeChange(bool isMidiMode) override
+    {
+        if (isMidiMode)
+        {
+            pitchBend_ = 1.0f;
+        }
+    }
+
+    void SetPolyphony(size_t polyphony) override
+    {
+        currentPolyphony_ = polyphony;
+    }
+};
 
 /* Distance Sensors (used elsewhere, not in HardwareManager) */
 #define TCA_IDX_1 0
@@ -128,6 +304,7 @@ HardwareManager hardwareManager;
 /* Audio Presets */
 AdditivePreset additivePreset;
 FMPreset fmPreset;
+SineRodPreset sineRodPreset;
 AudioPreset *currentPreset = &additivePreset;
 
 /* Gain */
@@ -153,10 +330,10 @@ bool IsMidiModeSwitchOn()
 
 void ApplySynthMode(int mode)
 {
-    if (mode == MODE_FM)
+    if (mode == MODE_SINE_RODS)
     {
         additivePreset.SetConfig(AdditivePreset::DefaultConfig());
-        currentPreset = &fmPreset;
+        currentPreset = &sineRodPreset;
         return;
     }
 
@@ -204,6 +381,7 @@ void SetPolyphony(size_t newPolyphony)
     voiceHandler.SetCurrentPolyphony(newPolyphony);
     additivePreset.SetPolyphony(newPolyphony);
     fmPreset.SetPolyphony(newPolyphony);
+    sineRodPreset.SetPolyphony(newPolyphony);
 }
 
 void NextSamples(float &sig)
@@ -492,6 +670,9 @@ int main(void)
     fmPreset.SetVoiceManager(&voiceHandler);
     fmPreset.SetHardwareManager(&hardwareManager);
     fmPreset.Init(sample_rate, &hw);
+
+    sineRodPreset.SetVoiceManager(&voiceHandler);
+    sineRodPreset.Init(sample_rate, &hw);
     // fmSynths2[i].Init(sample_rate, &hw);
     ApplySynthMode(hardwareManager.GetMode());
 
