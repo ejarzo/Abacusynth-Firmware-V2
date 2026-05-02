@@ -138,6 +138,11 @@ int adsrMode = 1;
 size_t currentPolyphony = MAX_POLYPHONY;
 
 /* ============================================================================ */
+bool IsMidiModeSwitchOn()
+{
+    return hardwareManager.IsMidiModeSwitchOn();
+}
+
 void SetPolyphony(size_t newPolyphony)
 {
     if (currentPolyphony == newPolyphony)
@@ -232,6 +237,24 @@ void TriggerNote(int note, int velocity)
     }
 
     freeVoice->TriggerNote();
+}
+
+void UpdateDroneVoice(int droneIndex, int note, int velocity)
+{
+    if (droneIndex < 0 || droneIndex >= int(currentPolyphony))
+        return;
+
+    Voice *voice = &voices[droneIndex];
+    bool wasActive = voice->IsActive();
+    voice->OnNoteOn(note, velocity);
+
+    currentPreset->OnNoteOn(droneIndex, mtof(note), currentPolyphony);
+
+    if (!wasActive)
+    {
+        currentPreset->OnVoiceTrigger(droneIndex);
+        voice->TriggerNote();
+    }
 }
 
 /* =============================================================================== */
@@ -338,9 +361,9 @@ void HandleMidiControlChange(int control_number, int value)
 
 void HandleModeChange(bool isMidiMode)
 {
+    voiceHandler.FreeAllVoices();
     if (isMidiMode)
     {
-        voiceHandler.FreeAllVoices();
         // Reset knob values when switching to MIDI mode
         hardwareManager.GetKnobManager()->ResetAllValues();
     }
@@ -438,17 +461,34 @@ int main(void)
         currentPreset->OnLongPress(rodIndex); });
 
     hardwareManager.SetEncoderValueChangeCallback([](size_t rodIndex, int encoderValue)
-                                                  { currentPreset->OnEncoderValueChange(rodIndex, encoderValue, hardwareManager.GetState()); });
+                                                  {
+        const HardwareState &state = hardwareManager.GetState();
+        currentPreset->OnEncoderValueChange(rodIndex, encoderValue, state);
+        hardwareManager.PreviewStatusLedBrightness(
+            currentPreset->GetEncoderPreviewValue(rodIndex, encoderValue, state)); });
 
     hardwareManager.SetHeldEncoderValueChangeCallback([](size_t rodIndex, int heldEncoderValue)
-                                                      { currentPreset->OnHeldEncoderValueChange(rodIndex, heldEncoderValue); });
+                                                      {
+        int previewValue = heldEncoderValue;
+        if (previewValue < -100)
+            previewValue = -100;
+        if (previewValue > 100)
+            previewValue = 100;
+        hardwareManager.PreviewStatusLedBrightness(static_cast<float>(previewValue + 100) / 200.0f);
+        currentPreset->OnHeldEncoderValueChange(rodIndex, heldEncoderValue); });
 
     hardwareManager.SetEncoderButtonChangeCallback([](size_t rodIndex, int encoderButtonState)
-                                                   { currentPreset->OnEncoderButtonChange(rodIndex, encoderButtonState, hardwareManager.GetState()); });
+                                                   {
+        if (IsRodEffectState(rodIndex, encoderButtonState))
+        {
+            hardwareManager.InverseBlinkStatusLed(2);
+        }
+        currentPreset->OnEncoderButtonChange(rodIndex, encoderButtonState, hardwareManager.GetState()); });
 
     /* Initialize MIDI and Drone Manager */
     midiManager.Init(&midi, midi_config);
     midiManager.SetTriggerNoteCallback(TriggerNote);
+    midiManager.SetDroneNoteChangeCallback(UpdateDroneVoice);
     midiManager.SetNoteOnCallback(HandleMidiNoteOn);
     midiManager.SetNoteOffCallback(HandleMidiNoteOff);
     midiManager.SetPitchBendCallback(HandleMidiPitchBend);
@@ -462,9 +502,10 @@ int main(void)
     System::Delay(500);
     midiManager.StartReceive();
 
-    // Start drone mode (will be active until first MIDI note on)
+    // Start from the physical mode switch: low = drone, high = MIDI.
     System::Delay(1500);
-    midiManager.StartDroneMode();
+    bool prevSwitchMidiMode = IsMidiModeSwitchOn();
+    midiManager.SetMidiMode(prevSwitchMidiMode);
 
     // tts.Speak("hello");
 
@@ -477,6 +518,13 @@ int main(void)
 
         /* Process hardware (updates sensors, knobs, mode switch) */
         hardwareManager.Process();
+
+        bool switchMidiMode = IsMidiModeSwitchOn();
+        if (switchMidiMode != prevSwitchMidiMode)
+        {
+            midiManager.SetMidiMode(switchMidiMode);
+            prevSwitchMidiMode = switchMidiMode;
+        }
 
         /* Check for preset switch via mode selector */
         int newMode = hardwareManager.GetMode();

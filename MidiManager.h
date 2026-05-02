@@ -27,6 +27,7 @@ public:
     using PitchBendCallback = std::function<void(float multiplier)>;
     using ControlChangeCallback = std::function<void(int control_number, int value)>;
     using ModeChangeCallback = std::function<void(bool isMidiMode)>;
+    using DroneNoteChangeCallback = std::function<void(int droneIndex, int note, int velocity)>;
 
     // Configuration for drone mode
     struct DroneConfig
@@ -41,7 +42,9 @@ private:
     MidiUartHandler *midiHandler_;
     bool midiMode_;
     bool droneActive_;
+    bool externalModeControl_;
     DroneConfig droneConfig_;
+    int currentDroneNotes_[2];
 
     // Callbacks
     NoteOnCallback noteOnCallback_;
@@ -49,12 +52,15 @@ private:
     PitchBendCallback pitchBendCallback_;
     ControlChangeCallback controlChangeCallback_;
     ModeChangeCallback modeChangeCallback_;
+    DroneNoteChangeCallback droneNoteChangeCallback_;
     std::function<void(int note, int velocity)> triggerNoteCallback_;
 
 public:
     MidiManager()
-        : midiHandler_(nullptr), midiMode_(false), droneActive_(false)
+        : midiHandler_(nullptr), midiMode_(false), droneActive_(false), externalModeControl_(false)
     {
+        currentDroneNotes_[0] = droneConfig_.note1;
+        currentDroneNotes_[1] = droneConfig_.note2;
     }
 
     ~MidiManager() {}
@@ -66,6 +72,9 @@ public:
         midiHandler_->Init(config);
         midiMode_ = false;
         droneActive_ = false;
+        externalModeControl_ = false;
+        currentDroneNotes_[0] = droneConfig_.note1;
+        currentDroneNotes_[1] = droneConfig_.note2;
     }
 
     // Start receiving MIDI messages
@@ -83,10 +92,16 @@ public:
     void SetPitchBendCallback(PitchBendCallback callback) { pitchBendCallback_ = callback; }
     void SetControlChangeCallback(ControlChangeCallback callback) { controlChangeCallback_ = callback; }
     void SetModeChangeCallback(ModeChangeCallback callback) { modeChangeCallback_ = callback; }
+    void SetDroneNoteChangeCallback(DroneNoteChangeCallback callback) { droneNoteChangeCallback_ = callback; }
     void SetTriggerNoteCallback(std::function<void(int note, int velocity)> callback) { triggerNoteCallback_ = callback; }
 
     // Configure drone mode settings
-    void SetDroneConfig(const DroneConfig &config) { droneConfig_ = config; }
+    void SetDroneConfig(const DroneConfig &config)
+    {
+        droneConfig_ = config;
+        currentDroneNotes_[0] = droneConfig_.note1;
+        currentDroneNotes_[1] = droneConfig_.note2;
+    }
 
     // Start drone mode (call this after initialization and delays)
     void StartDroneMode()
@@ -94,8 +109,35 @@ public:
         if (!midiMode_ && !droneActive_ && triggerNoteCallback_)
         {
             droneActive_ = true;
-            triggerNoteCallback_(droneConfig_.note1, droneConfig_.velocity);
-            triggerNoteCallback_(droneConfig_.note2, droneConfig_.velocity);
+            currentDroneNotes_[0] = droneConfig_.note1;
+            currentDroneNotes_[1] = droneConfig_.note2;
+            triggerNoteCallback_(currentDroneNotes_[0], droneConfig_.velocity);
+            triggerNoteCallback_(currentDroneNotes_[1], droneConfig_.velocity);
+        }
+    }
+
+    void SetMidiMode(bool isMidiMode)
+    {
+        externalModeControl_ = true;
+        if (midiMode_ == isMidiMode)
+        {
+            if (!midiMode_ && !droneActive_)
+            {
+                StartDroneMode();
+            }
+            return;
+        }
+
+        midiMode_ = isMidiMode;
+        droneActive_ = false;
+        if (modeChangeCallback_)
+        {
+            modeChangeCallback_(midiMode_);
+        }
+
+        if (!midiMode_)
+        {
+            StartDroneMode();
         }
     }
 
@@ -142,6 +184,18 @@ private:
         }
         case NoteOn:
         {
+            NoteOnEvent p = m.AsNoteOn();
+
+            // Skip note on with zero velocity (treated as note off)
+            if (m.data[1] == 0)
+                return;
+
+            if (externalModeControl_ && !midiMode_)
+            {
+                HandleDroneNoteInput(p.note, p.velocity);
+                return;
+            }
+
             // Switch to MIDI mode on first note on
             if (!midiMode_)
             {
@@ -153,12 +207,6 @@ private:
                 }
             }
 
-            NoteOnEvent p = m.AsNoteOn();
-
-            // Skip note on with zero velocity (treated as note off)
-            if (m.data[1] == 0)
-                return;
-
             if (noteOnCallback_)
             {
                 int channel = p.channel + 1; // zero indexed
@@ -168,6 +216,11 @@ private:
         }
         case NoteOff:
         {
+            if (externalModeControl_ && !midiMode_)
+            {
+                return;
+            }
+
             NoteOffEvent p = m.AsNoteOff();
             if (noteOffCallback_)
             {
@@ -186,6 +239,30 @@ private:
         }
         default:
             break;
+        }
+    }
+
+    void HandleDroneNoteInput(int note, int velocity)
+    {
+        if (!droneActive_)
+        {
+            StartDroneMode();
+        }
+
+        int distance0 = note - currentDroneNotes_[0];
+        if (distance0 < 0)
+            distance0 = -distance0;
+
+        int distance1 = note - currentDroneNotes_[1];
+        if (distance1 < 0)
+            distance1 = -distance1;
+
+        int droneIndex = distance0 <= distance1 ? 0 : 1;
+        currentDroneNotes_[droneIndex] = note;
+
+        if (droneNoteChangeCallback_)
+        {
+            droneNoteChangeCallback_(droneIndex, note, velocity);
         }
     }
 };

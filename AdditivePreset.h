@@ -30,6 +30,9 @@ class AdditivePreset : public AudioPreset
 private:
     RodOscillators<MAX_POLYPHONY> rodOscillators_[NUM_RODS];
     int rowStates_[NUM_RODS];
+    float rodMixLevels_[NUM_RODS];
+    float rodMixTargets_[NUM_RODS];
+    RodSaturationEffect saturationEffect_;
     RodDelayEffect delayEffect_;
     bool delayEnabled_;
     VoiceManager<MAX_POLYPHONY> *voiceManager_;
@@ -40,6 +43,8 @@ public:
         for (size_t i = 0; i < NUM_RODS; i++)
         {
             rowStates_[i] = 0;
+            rodMixLevels_[i] = 1.0f;
+            rodMixTargets_[i] = 1.0f;
         }
     }
     ~AdditivePreset() {}
@@ -52,26 +57,29 @@ public:
         {
             rodOscillators_[i].Init(sample_rate);
         }
+        saturationEffect_.Init(sample_rate);
         delayEffect_.Init(sample_rate);
     }
 
     float NextSample(float *amps, size_t polyphony, bool isMidiMode) override
     {
         float result = 0.0f;
-        size_t activeOscillatorCount = 0;
+        float activeOscillatorWeight = 0.0f;
         for (size_t i = 0; i < NUM_RODS; i++)
         {
-            if (IsDelayEffectState(i, rowStates_[i]))
-                continue;
+            rodMixLevels_[i] += (rodMixTargets_[i] - rodMixLevels_[i]) * 0.001f;
 
-            result += rodOscillators_[i].Process(amps);
-            activeOscillatorCount++;
+            float rodWeight = rodMixLevels_[i];
+            result += rodOscillators_[i].Process(amps) * rodWeight;
+            activeOscillatorWeight += rodWeight;
         }
 
-        if (activeOscillatorCount > 0)
+        if (activeOscillatorWeight > 0.001f)
         {
-            result /= activeOscillatorCount;
+            result /= activeOscillatorWeight;
         }
+
+        result = saturationEffect_.Process(result);
 
         if (delayEnabled_)
         {
@@ -87,6 +95,16 @@ public:
         {
             const RodState &rodState = state.rods[i];
             rowStates_[i] = rodState.encoderButtonState;
+            rodMixTargets_[i] = IsRodEffectState(i, rowStates_[i]) ? 0.0f : 1.0f;
+            if (IsSaturationEffectState(i, rodState.encoderButtonState))
+            {
+                saturationEffect_.SetEnabled(true);
+                saturationEffect_.SetDriveFromRotation(rodState.rotationSpeed);
+                saturationEffect_.SetToneFromRange(rodState.normalizedRange);
+                saturationEffect_.SetMixFromEncoder(rodState.encoderValue);
+                continue;
+            }
+
             if (IsDelayEffectState(i, rodState.encoderButtonState))
             {
                 delayEnabled_ = true;
@@ -94,6 +112,11 @@ public:
                 delayEffect_.SetMixFromEncoder(rodState.encoderValue);
                 delayEffect_.SetFeedbackFromRotation(rodState.rotationSpeed);
                 continue;
+            }
+
+            if (i == ROW_EFFECT_SATURATION_ROD)
+            {
+                saturationEffect_.SetEnabled(false);
             }
 
             if (IsLastRod(i))
@@ -108,6 +131,12 @@ public:
 
     void OnEncoderValueChange(size_t rodIndex, int value, const HardwareState &state) override
     {
+        if (IsSaturationEffectState(rodIndex, state.rods[rodIndex].encoderButtonState))
+        {
+            saturationEffect_.SetMixFromEncoder(value);
+            return;
+        }
+
         if (IsDelayEffectState(rodIndex, state.rods[rodIndex].encoderButtonState))
         {
             delayEffect_.SetMixFromEncoder(value);
@@ -118,9 +147,40 @@ public:
         rodOscillators_[rodIndex].SetHarmonic(value);
     }
 
+    float GetEncoderPreviewValue(size_t rodIndex, int value, const HardwareState &state) override
+    {
+        if (IsSaturationEffectState(rodIndex, state.rods[rodIndex].encoderButtonState))
+        {
+            return saturationEffect_.GetMix();
+        }
+
+        if (IsDelayEffectState(rodIndex, state.rods[rodIndex].encoderButtonState))
+        {
+            return delayEffect_.GetMix();
+        }
+
+        int harmonic = value;
+        if (harmonic < 1)
+            harmonic = 1;
+        if (harmonic > 10)
+            harmonic = 10;
+        return static_cast<float>(harmonic - 1) / 9.0f;
+    }
+
     void OnEncoderButtonChange(size_t rodIndex, int buttonState, const HardwareState &state) override
     {
         rowStates_[rodIndex] = buttonState;
+        rodMixTargets_[rodIndex] = IsRodEffectState(rodIndex, buttonState) ? 0.0f : 1.0f;
+        if (IsSaturationEffectState(rodIndex, buttonState))
+        {
+            const RodState &rodState = state.rods[rodIndex];
+            saturationEffect_.SetEnabled(true);
+            saturationEffect_.SetDriveFromRotation(rodState.rotationSpeed);
+            saturationEffect_.SetToneFromRange(rodState.normalizedRange);
+            saturationEffect_.SetMixFromEncoder(rodState.encoderValue);
+            return;
+        }
+
         if (IsDelayEffectState(rodIndex, buttonState))
         {
             const RodState &rodState = state.rods[rodIndex];
@@ -129,6 +189,11 @@ public:
             delayEffect_.SetMixFromEncoder(rodState.encoderValue);
             delayEffect_.SetFeedbackFromRotation(rodState.rotationSpeed);
             return;
+        }
+
+        if (rodIndex == ROW_EFFECT_SATURATION_ROD)
+        {
+            saturationEffect_.SetEnabled(false);
         }
 
         if (IsLastRod(rodIndex))
@@ -149,6 +214,11 @@ public:
 
     void OnHeldEncoderValueChange(size_t rodIndex, int value) override
     {
+        if (IsSaturationEffectState(rodIndex, rowStates_[rodIndex]))
+        {
+            return;
+        }
+
         if (IsDelayEffectState(rodIndex, rowStates_[rodIndex]))
         {
             return;
@@ -166,6 +236,12 @@ public:
 
     void OnLongPress(size_t rodIndex) override
     {
+        if (IsSaturationEffectState(rodIndex, rowStates_[rodIndex]))
+        {
+            saturationEffect_.ToggleSaturationMode();
+            return;
+        }
+
         if (IsDelayEffectState(rodIndex, rowStates_[rodIndex]))
         {
             delayEffect_.ToggleWriteSaturation();

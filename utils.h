@@ -167,7 +167,9 @@ inline float mapf(float x, float in_min, float in_max, float out_min, float out_
 #define NUM_RODS 3
 #endif
 
+static constexpr int ROW_EFFECT_SATURATION_ROD = 1;
 static constexpr int ROW_EFFECT_DELAY_STATE = NUM_WAVEFORMS;
+static constexpr int ROW_EFFECT_SATURATION_STATE = NUM_WAVEFORMS;
 static constexpr int FINAL_ROD_STATE_COUNT = NUM_WAVEFORMS + 1;
 
 inline bool IsLastRod(size_t rodIndex)
@@ -183,6 +185,16 @@ inline bool IsLastRodEffectState(size_t rodIndex, int buttonState)
 inline bool IsDelayEffectState(size_t rodIndex, int buttonState)
 {
     return IsLastRod(rodIndex) && buttonState == ROW_EFFECT_DELAY_STATE;
+}
+
+inline bool IsSaturationEffectState(size_t rodIndex, int buttonState)
+{
+    return rodIndex == ROW_EFFECT_SATURATION_ROD && buttonState == ROW_EFFECT_SATURATION_STATE;
+}
+
+inline bool IsRodEffectState(size_t rodIndex, int buttonState)
+{
+    return IsDelayEffectState(rodIndex, buttonState) || IsSaturationEffectState(rodIndex, buttonState);
 }
 
 inline int ClampWaveformState(int buttonState)

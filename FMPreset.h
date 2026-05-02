@@ -94,7 +94,7 @@ public:
         for (size_t i = 0; i < NUM_RODS; i++)
         {
             const RodState &rodState = state.rods[i];
-            if (IsDelayEffectState(i, rodState.encoderButtonState))
+            if (IsRodEffectState(i, rodState.encoderButtonState))
                 continue;
 
             int waveformState = ClampWaveformState(rodState.encoderButtonState);
@@ -110,7 +110,7 @@ public:
     void OnEncoderValueChange(size_t rodIndex, int value, const HardwareState &state) override
     {
         const RodState &rodState = state.rods[rodIndex];
-        if (IsDelayEffectState(rodIndex, rodState.encoderButtonState))
+        if (IsRodEffectState(rodIndex, rodState.encoderButtonState))
             return;
 
         int waveformState = ClampWaveformState(rodState.encoderButtonState);
@@ -125,7 +125,7 @@ public:
     void OnEncoderButtonChange(size_t rodIndex, int buttonState, const HardwareState &state) override
     {
         const RodState &rodState = state.rods[rodIndex];
-        if (IsDelayEffectState(rodIndex, buttonState))
+        if (IsRodEffectState(rodIndex, buttonState))
             return;
 
         int waveformState = ClampWaveformState(buttonState);

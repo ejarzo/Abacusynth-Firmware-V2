@@ -14,6 +14,7 @@
 
 #include "daisy_seed.h"
 #include "daisysp.h"
+#include "hid/led.h"
 #include "./utils.h"
 #include "./RodSensors.h"
 #include "./DistanceSensorManager.h"
@@ -63,6 +64,8 @@ using namespace daisysp;
 
 #define PIN_MODE_SW 28
 
+#define PIN_MIDI_MODE_SW 9
+
 #define PIN_STATUS_LED 24
 #endif
 
@@ -83,6 +86,7 @@ struct HardwareState
     float knobValues[NUM_KNOBS]; // Gain, Attack, Decay, Sustain, Release
     int mode;
     float modeRaw;
+    bool midiModeSwitch;
 };
 
 class HardwareManager
@@ -135,33 +139,66 @@ private:
     static constexpr int KNOB_UPDATE_INTERVAL = 32;
     static constexpr uint32_t STATUS_LED_DEFAULT_OFF_MS = 60;
     static constexpr uint32_t STATUS_LED_DEFAULT_ON_MS = 80;
+    static constexpr uint32_t STATUS_LED_PREVIEW_MS = 450;
 
     // Built-in and external status LEDs are normally on; inverse blink briefly turns them off.
-    dsy_gpio statusLed_;
+    Led statusLed_;
+    dsy_gpio midiModeSwitch_;
+    bool statusLedState_;
     bool statusLedBlinkActive_;
     bool statusLedBlinkOffPhase_;
     uint8_t statusLedBlinksRemaining_;
     uint32_t statusLedNextTransitionMs_;
     uint32_t statusLedOffMs_;
     uint32_t statusLedOnMs_;
+    uint32_t statusLedPreviewUntilMs_;
+    float statusLedPreviewBrightness_;
+
+    void ApplyStatusLedOutput()
+    {
+        if (hw_ == nullptr)
+            return;
+
+        if (!statusLedState_)
+        {
+            hw_->SetLed(false);
+            statusLed_.Set(0.0f);
+            return;
+        }
+
+        hw_->SetLed(true);
+        uint32_t now = System::GetNow();
+        bool previewActive = static_cast<int32_t>(statusLedPreviewUntilMs_ - now) > 0;
+        statusLed_.Set(previewActive ? statusLedPreviewBrightness_ : 1.0f);
+    }
 
     void SetStatusLed(bool state)
     {
         if (hw_ == nullptr)
             return;
 
-        hw_->SetLed(state);
-        dsy_gpio_write(&statusLed_, state);
+        statusLedState_ = state;
+        ApplyStatusLedOutput();
     }
 
     void ProcessStatusLedBlink()
     {
-        if (!statusLedBlinkActive_ || hw_ == nullptr)
+        if (hw_ == nullptr)
             return;
+
+        if (!statusLedBlinkActive_)
+        {
+            ApplyStatusLedOutput();
+            statusLed_.Update();
+            return;
+        }
 
         uint32_t now = System::GetNow();
         if (static_cast<int32_t>(now - statusLedNextTransitionMs_) < 0)
+        {
+            statusLed_.Update();
             return;
+        }
 
         if (statusLedBlinkOffPhase_)
         {
@@ -174,25 +211,31 @@ private:
             if (statusLedBlinksRemaining_ == 0)
             {
                 statusLedBlinkActive_ = false;
+                ApplyStatusLedOutput();
+                statusLed_.Update();
                 return;
             }
 
             statusLedNextTransitionMs_ = now + statusLedOnMs_;
+            statusLed_.Update();
             return;
         }
 
         SetStatusLed(false);
         statusLedBlinkOffPhase_ = true;
         statusLedNextTransitionMs_ = now + statusLedOffMs_;
+        statusLed_.Update();
     }
 
 public:
     HardwareManager()
         : hw_(nullptr), distanceSensorUpdateCounter_(0), knobUpdateCounter_(0),
-          statusLedBlinkActive_(false), statusLedBlinkOffPhase_(false),
+          statusLedState_(true), statusLedBlinkActive_(false), statusLedBlinkOffPhase_(false),
           statusLedBlinksRemaining_(0), statusLedNextTransitionMs_(0),
           statusLedOffMs_(STATUS_LED_DEFAULT_OFF_MS),
-          statusLedOnMs_(STATUS_LED_DEFAULT_ON_MS)
+          statusLedOnMs_(STATUS_LED_DEFAULT_ON_MS),
+          statusLedPreviewUntilMs_(0),
+          statusLedPreviewBrightness_(1.0f)
     {
         // Initialize state
         for (size_t i = 0; i < NUM_RODS; i++)
@@ -216,6 +259,7 @@ public:
         }
         state_.mode = 0;
         state_.modeRaw = 0.0f;
+        state_.midiModeSwitch = false;
     }
 
     ~HardwareManager() {}
@@ -225,11 +269,14 @@ public:
     {
         hw_ = hw;
 
-        statusLed_.pin = hw_->GetPin(PIN_STATUS_LED);
-        statusLed_.mode = DSY_GPIO_MODE_OUTPUT_PP;
-        statusLed_.pull = DSY_GPIO_NOPULL;
-        dsy_gpio_init(&statusLed_);
+        statusLed_.Init(hw_->GetPin(PIN_STATUS_LED), false, 1000.0f);
         SetStatusLed(true);
+
+        midiModeSwitch_.pin = hw_->GetPin(PIN_MIDI_MODE_SW);
+        midiModeSwitch_.mode = DSY_GPIO_MODE_INPUT;
+        midiModeSwitch_.pull = DSY_GPIO_PULLUP;
+        dsy_gpio_init(&midiModeSwitch_);
+        state_.midiModeSwitch = dsy_gpio_read(&midiModeSwitch_) != 0;
 
         // Initialize distance sensors
         distanceSensorManager_.Init(hw);
@@ -244,6 +291,7 @@ public:
         rodSensors_[2].Init(3, hw->GetPin(PIN_BREAKBEAM_IN_3),
                             hw->GetPin(PIN_ENC_3_A), hw->GetPin(PIN_ENC_3_B),
                             hw->GetPin(PIN_ENC_3_BTN));
+        rodSensors_[ROW_EFFECT_SATURATION_ROD].SetWaveformStateCount(FINAL_ROD_STATE_COUNT);
         rodSensors_[NUM_RODS - 1].SetWaveformStateCount(FINAL_ROD_STATE_COUNT);
 
         // Setup ADC for knobs and mode switch
@@ -331,10 +379,25 @@ public:
         SetStatusLed(false);
     }
 
+    void PreviewStatusLedBrightness(float brightness, uint32_t durationMs = STATUS_LED_PREVIEW_MS)
+    {
+        if (hw_ == nullptr)
+            return;
+
+        statusLedPreviewBrightness_ = Clamp01(brightness);
+        statusLedPreviewUntilMs_ = System::GetNow() + durationMs;
+
+        if (!statusLedBlinkActive_)
+        {
+            SetStatusLed(true);
+        }
+    }
+
     // Process hardware updates (call this in main loop)
     void Process()
     {
         ProcessStatusLedBlink();
+        state_.midiModeSwitch = dsy_gpio_read(&midiModeSwitch_) != 0;
 
         // Process rod sensors (always update)
         for (size_t i = 0; i < NUM_RODS; i++)
@@ -588,6 +651,7 @@ public:
 
     int GetMode() const { return state_.mode; }
     float GetModeRaw() const { return state_.modeRaw; }
+    bool IsMidiModeSwitchOn() const { return state_.midiModeSwitch; }
 
     bool IsEncoderButtonHeld(size_t rodIndex) const
     {

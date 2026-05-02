@@ -24,6 +24,164 @@ namespace daisy
 
 struct HardwareState;
 
+class RodSaturationEffect
+{
+private:
+    daisysp::Svf toneFilter_;
+    float drive_;
+    float targetDrive_;
+    float mix_;
+    float targetMix_;
+    float bypassAmount_;
+    float targetBypassAmount_;
+    float cutoff_;
+    float targetCutoff_;
+    float outputTrim_;
+    float targetOutputTrim_;
+    int mixStep_;
+    int lastMixEncoderValue_;
+    bool mixEncoderInitialized_;
+    bool hardMode_;
+
+public:
+    RodSaturationEffect()
+        : drive_(1.0f),
+          targetDrive_(1.0f),
+          mix_(0.0f),
+          targetMix_(0.0f),
+          bypassAmount_(0.0f),
+          targetBypassAmount_(0.0f),
+          cutoff_(7000.0f),
+          targetCutoff_(7000.0f),
+          outputTrim_(1.0f),
+          targetOutputTrim_(1.0f),
+          mixStep_(0),
+          lastMixEncoderValue_(0),
+          mixEncoderInitialized_(false),
+          hardMode_(false)
+    {
+    }
+
+    void Init(float sampleRate)
+    {
+        toneFilter_.Init(sampleRate);
+        toneFilter_.SetFreq(cutoff_);
+        toneFilter_.SetRes(0.12f);
+        drive_ = targetDrive_ = 1.0f;
+        mix_ = targetMix_ = 0.0f;
+        bypassAmount_ = targetBypassAmount_ = 0.0f;
+        cutoff_ = targetCutoff_ = 7000.0f;
+        outputTrim_ = targetOutputTrim_ = 1.0f;
+        mixStep_ = 0;
+        lastMixEncoderValue_ = 0;
+        mixEncoderInitialized_ = false;
+        hardMode_ = false;
+    }
+
+    float Process(float input)
+    {
+        drive_ += (targetDrive_ - drive_) * 0.0015f;
+        outputTrim_ += (targetOutputTrim_ - outputTrim_) * 0.0015f;
+        mix_ += (targetMix_ - mix_) * 0.001f;
+        bypassAmount_ += (targetBypassAmount_ - bypassAmount_) * 0.001f;
+
+        float cutoffDelta = targetCutoff_ - cutoff_;
+        if (fabsf(cutoffDelta) > 1.0f)
+        {
+            cutoff_ += cutoffDelta * 0.001f;
+            toneFilter_.SetFreq(cutoff_);
+        }
+
+        float driven = input * drive_;
+        float saturated = hardMode_ ? HardClip(driven) : SoftClip(driven);
+        toneFilter_.Process(saturated * outputTrim_);
+        float wet = toneFilter_.Low();
+        float effectiveMix = mix_ * bypassAmount_;
+        return input * (1.0f - effectiveMix) + wet * effectiveMix;
+    }
+
+    void SetDriveFromRotation(float rotationSpeed)
+    {
+        float normal = Clamp01(rotationSpeed / 4.0f);
+        if (normal < 0.015f)
+            normal = 0.0f;
+
+        float curve = normal * normal;
+        targetDrive_ = 1.0f + curve * 8.0f;
+        targetOutputTrim_ = 1.0f / (1.0f + curve * 1.8f);
+    }
+
+    void SetToneFromRange(float normalizedRange)
+    {
+        float normal = Clamp01(normalizedRange);
+        float curve = normal * normal;
+        targetCutoff_ = 900.0f + curve * 11000.0f;
+    }
+
+    void SetMix(float normalizedRange)
+    {
+        targetMix_ = Clamp01(normalizedRange);
+    }
+
+    float GetMix() const
+    {
+        return targetMix_;
+    }
+
+    void SetEnabled(bool enabled)
+    {
+        targetBypassAmount_ = enabled ? 1.0f : 0.0f;
+    }
+
+    void SetMixFromEncoder(int encoderValue)
+    {
+        int step = (encoderValue % 10 + 10) % 10;
+        if (!mixEncoderInitialized_)
+        {
+            mixStep_ = step;
+            lastMixEncoderValue_ = step;
+            mixEncoderInitialized_ = true;
+        }
+        else
+        {
+            int delta = step - lastMixEncoderValue_;
+            if (delta > 5)
+                delta -= 10;
+            else if (delta < -5)
+                delta += 10;
+
+            mixStep_ += delta;
+            if (mixStep_ < 0)
+                mixStep_ = 0;
+            if (mixStep_ > 9)
+                mixStep_ = 9;
+
+            lastMixEncoderValue_ = step;
+        }
+
+        SetMix(static_cast<float>(mixStep_) / 9.0f);
+    }
+
+    void ToggleSaturationMode()
+    {
+        hardMode_ = !hardMode_;
+    }
+
+    float SoftClip(float value)
+    {
+        return value / (1.0f + fabsf(value));
+    }
+
+    float HardClip(float value)
+    {
+        if (value > 1.0f)
+            return 1.0f;
+        if (value < -1.0f)
+            return -1.0f;
+        return value;
+    }
+};
+
 class RodDelayEffect
 {
 private:
@@ -38,12 +196,16 @@ private:
     float currentDelaySamples_;
     float targetDelaySamples_;
     float feedback_;
+    float targetFeedback_;
     float mix_;
     float targetMix_;
     float feedbackFilter_;
     float feedbackFilterCoeff_;
+    float targetFeedbackFilterCoeff_;
     float drive_;
+    float targetDrive_;
     float feedbackSaturationAmount_;
+    float targetFeedbackSaturationAmount_;
     float writeSaturationAmount_;
     float writeSaturationDrive_;
     float modulationDepthSamples_;
@@ -67,12 +229,16 @@ public:
           currentDelaySamples_(4800.0f),
           targetDelaySamples_(4800.0f),
           feedback_(0.0f),
+          targetFeedback_(0.0f),
           mix_(0.0f),
           targetMix_(0.0f),
           feedbackFilter_(0.0f),
           feedbackFilterCoeff_(0.08f),
+          targetFeedbackFilterCoeff_(0.08f),
           drive_(1.0f),
+          targetDrive_(1.0f),
           feedbackSaturationAmount_(0.0f),
+          targetFeedbackSaturationAmount_(0.0f),
           writeSaturationAmount_(0.0f),
           writeSaturationDrive_(1.0f),
           modulationDepthSamples_(0.0f),
@@ -97,6 +263,10 @@ public:
         sampleRate_ = sampleRate;
         delay_.Init();
         feedbackFilter_ = 0.0f;
+        feedback_ = targetFeedback_ = 0.0f;
+        drive_ = targetDrive_ = 1.0f;
+        feedbackSaturationAmount_ = targetFeedbackSaturationAmount_ = 0.0f;
+        feedbackFilterCoeff_ = targetFeedbackFilterCoeff_ = 0.08f;
         sinZ_ = 0.0f;
         cosZ_ = 1.0f;
         lfoNormalizeCounter_ = 0;
@@ -121,6 +291,10 @@ public:
         UpdateSmoothedRange();
         mix_ += (targetMix_ - mix_) * 0.001f;
         currentDelaySamples_ += (targetDelaySamples_ - currentDelaySamples_) * 0.001f;
+        feedback_ += (targetFeedback_ - feedback_) * 0.0015f;
+        drive_ += (targetDrive_ - drive_) * 0.0015f;
+        feedbackSaturationAmount_ += (targetFeedbackSaturationAmount_ - feedbackSaturationAmount_) * 0.0015f;
+        feedbackFilterCoeff_ += (targetFeedbackFilterCoeff_ - feedbackFilterCoeff_) * 0.0015f;
         rangeMovement_ *= 0.9995f;
         modulationDepthSamples_ = sampleRate_ * (0.00002f + rangeMovement_ * 0.00125f);
         modulationRate_ = 0.12f + rangeMovement_ * 1.6f;
@@ -149,6 +323,11 @@ public:
     void SetMix(float normalizedRange)
     {
         targetMix_ = Clamp01(normalizedRange);
+    }
+
+    float GetMix() const
+    {
+        return targetMix_;
     }
 
     void SetMixFromEncoder(int encoderValue)
@@ -197,11 +376,14 @@ public:
     void SetFeedbackFromRotation(float rotationSpeed)
     {
         float normal = Clamp01(rotationSpeed / 4.0f);
+        if (normal < 0.015f)
+            normal = 0.0f;
+
         float feedbackCurve = normal * normal * (3.0f - 2.0f * normal);
-        feedback_ = feedbackCurve * MAX_FEEDBACK;
-        drive_ = 1.0f + normal * 0.45f;
-        feedbackSaturationAmount_ = feedbackCurve * 0.35f;
-        feedbackFilterCoeff_ = 0.12f + normal * 0.08f;
+        targetFeedback_ = feedbackCurve * MAX_FEEDBACK;
+        targetDrive_ = 1.0f + normal * 0.45f;
+        targetFeedbackSaturationAmount_ = feedbackCurve * 0.35f;
+        targetFeedbackFilterCoeff_ = 0.12f + normal * 0.08f;
     }
 
     void ToggleWriteSaturation()
@@ -345,4 +527,10 @@ public:
 
     /** Polyphony count changed */
     virtual void SetPolyphony(size_t polyphony) {}
+
+    /** Value to preview on the status LED after an encoder value change. */
+    virtual float GetEncoderPreviewValue(size_t rodIndex, int value, const HardwareState &state)
+    {
+        return static_cast<float>(value) / 9.0f;
+    }
 };
