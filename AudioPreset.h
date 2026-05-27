@@ -379,6 +379,12 @@ public:
         if (normal < 0.015f)
             normal = 0.0f;
 
+        SetFeedback(normal);
+    }
+
+    void SetFeedback(float normalizedFeedback)
+    {
+        float normal = Clamp01(normalizedFeedback);
         float feedbackCurve = normal * normal * (3.0f - 2.0f * normal);
         targetFeedback_ = feedbackCurve * MAX_FEEDBACK;
         targetDrive_ = 1.0f + normal * 0.45f;
