@@ -21,6 +21,9 @@ using namespace daisysp;
 class MidiManager
 {
 public:
+    // 0 = accept all channels; 1-16 = accept only that MIDI channel
+    static constexpr int MIDI_CHANNEL_OMNI = 0;
+
     // Callback types for handling MIDI events
     using NoteOnCallback = std::function<void(int note, int velocity, int channel)>;
     using NoteOffCallback = std::function<void(int note, int velocity)>;
@@ -44,6 +47,7 @@ private:
     bool droneActive_;
     bool externalModeControl_;
     DroneConfig droneConfig_;
+    int acceptChannel_;
     int currentDroneNotes_[2];
 
     // Callbacks
@@ -57,7 +61,7 @@ private:
 
 public:
     MidiManager()
-        : midiHandler_(nullptr), midiMode_(false), droneActive_(false), externalModeControl_(false)
+        : midiHandler_(nullptr), midiMode_(false), droneActive_(false), externalModeControl_(false), acceptChannel_(2)
     {
         currentDroneNotes_[0] = droneConfig_.note1;
         currentDroneNotes_[1] = droneConfig_.note2;
@@ -102,6 +106,10 @@ public:
         currentDroneNotes_[0] = droneConfig_.note1;
         currentDroneNotes_[1] = droneConfig_.note2;
     }
+
+    // 0 = all channels; 1-16 = single channel only
+    void SetAcceptChannel(int channel) { acceptChannel_ = channel; }
+    inline int GetAcceptChannel() const { return acceptChannel_; }
 
     // Start drone mode (call this after initialization and delays)
     void StartDroneMode()
@@ -164,15 +172,23 @@ public:
     inline const DroneConfig &GetDroneConfig() const { return droneConfig_; }
 
 private:
+    bool IsChannelAccepted(int channelZeroIndexed) const
+    {
+        return acceptChannel_ == MIDI_CHANNEL_OMNI || (channelZeroIndexed + 1) == acceptChannel_;
+    }
+
     void HandleMidiMessage(MidiEvent m)
     {
         switch (m.type)
         {
         case PitchBend:
         {
+            PitchBendEvent p = m.AsPitchBend();
+            if (!IsChannelAccepted(p.channel))
+                break;
+
             if (pitchBendCallback_)
             {
-                PitchBendEvent p = m.AsPitchBend();
                 float divider = p.value > 0 ? 8191.f : 8192.f;
                 float semiTones = 1.f;
                 float fqPerSemiTone = semiTones / 12.f;
@@ -185,6 +201,8 @@ private:
         case NoteOn:
         {
             NoteOnEvent p = m.AsNoteOn();
+            if (!IsChannelAccepted(p.channel))
+                break;
 
             // Skip note on with zero velocity (treated as note off)
             if (m.data[1] == 0)
@@ -216,12 +234,14 @@ private:
         }
         case NoteOff:
         {
+            NoteOffEvent p = m.AsNoteOff();
+            if (!IsChannelAccepted(p.channel))
+                break;
+
             if (externalModeControl_ && !midiMode_)
             {
                 return;
             }
-
-            NoteOffEvent p = m.AsNoteOff();
             if (noteOffCallback_)
             {
                 noteOffCallback_(p.note, p.velocity);
@@ -230,9 +250,12 @@ private:
         }
         case ControlChange:
         {
+            ControlChangeEvent p = m.AsControlChange();
+            if (!IsChannelAccepted(p.channel))
+                break;
+
             if (controlChangeCallback_)
             {
-                ControlChangeEvent p = m.AsControlChange();
                 controlChangeCallback_(p.control_number, p.value);
             }
             break;

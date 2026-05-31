@@ -522,6 +522,12 @@ public:
     /** Note released - release any per-voice envelopes */
     virtual void OnNoteOff(int note, int velocity) {}
 
+    /** Raw MIDI note-on before shared voice allocation; useful for mono note stacks/accent. */
+    virtual void OnMidiNoteOn(int note, int velocity, int channel) {}
+
+    /** Raw MIDI note-off before shared voice release. */
+    virtual void OnMidiNoteOff(int note, int velocity) {}
+
     /** Pitch bend received */
     virtual void OnPitchBend(float multiplier) {}
 

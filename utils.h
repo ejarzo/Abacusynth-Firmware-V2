@@ -51,6 +51,10 @@ int modeRawToMode(float raw, int currMode)
     {
         return 6;
     }
+    else if (modeInt < 465)
+    {
+        return 7;
+    }
     else if (modeInt < 500)
     {
         return 8;
