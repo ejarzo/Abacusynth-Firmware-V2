@@ -481,7 +481,84 @@ public:
 
 class AudioPreset
 {
+protected:
+    static constexpr size_t CAPPED_ENCODER_STATES_PER_ROD = FINAL_ROD_STATE_COUNT;
+    static constexpr size_t CAPPED_ENCODER_SLOT_COUNT = NUM_RODS * CAPPED_ENCODER_STATES_PER_ROD;
+
+    int cappedEncoderSteps_[CAPPED_ENCODER_SLOT_COUNT];
+    int cappedEncoderLastValues_[CAPPED_ENCODER_SLOT_COUNT];
+    bool cappedEncoderInitialized_[CAPPED_ENCODER_SLOT_COUNT];
+
+    size_t CappedEncoderSlot(size_t rodIndex, int activeState) const
+    {
+        if (rodIndex >= NUM_RODS)
+            rodIndex = NUM_RODS - 1;
+
+        int state = activeState;
+        if (state < 0)
+            state = 0;
+        if (state >= static_cast<int>(CAPPED_ENCODER_STATES_PER_ROD))
+            state = static_cast<int>(CAPPED_ENCODER_STATES_PER_ROD) - 1;
+
+        return rodIndex * CAPPED_ENCODER_STATES_PER_ROD + static_cast<size_t>(state);
+    }
+
+    int UpdateCappedEncoderStep(size_t slot, int encoderValue, int minStep = 0, int maxStep = 9)
+    {
+        if (slot >= CAPPED_ENCODER_SLOT_COUNT)
+            return minStep;
+
+        int step = (encoderValue % 10 + 10) % 10;
+        if (!cappedEncoderInitialized_[slot])
+        {
+            cappedEncoderSteps_[slot] = step;
+            cappedEncoderLastValues_[slot] = step;
+            cappedEncoderInitialized_[slot] = true;
+            return cappedEncoderSteps_[slot];
+        }
+
+        int delta = step - cappedEncoderLastValues_[slot];
+        if (delta > 5)
+            delta -= 10;
+        else if (delta < -5)
+            delta += 10;
+
+        cappedEncoderSteps_[slot] += delta;
+        if (cappedEncoderSteps_[slot] < minStep)
+            cappedEncoderSteps_[slot] = minStep;
+        if (cappedEncoderSteps_[slot] > maxStep)
+            cappedEncoderSteps_[slot] = maxStep;
+
+        cappedEncoderLastValues_[slot] = step;
+        return cappedEncoderSteps_[slot];
+    }
+
+    int GetCappedEncoderStep(size_t slot, int fallbackValue, int minStep = 0, int maxStep = 9) const
+    {
+        if (slot >= CAPPED_ENCODER_SLOT_COUNT || !cappedEncoderInitialized_[slot])
+        {
+            int fallback = fallbackValue;
+            if (fallback < minStep)
+                fallback = minStep;
+            if (fallback > maxStep)
+                fallback = maxStep;
+            return fallback;
+        }
+
+        return cappedEncoderSteps_[slot];
+    }
+
 public:
+    AudioPreset()
+    {
+        for (size_t i = 0; i < CAPPED_ENCODER_SLOT_COUNT; i++)
+        {
+            cappedEncoderSteps_[i] = 0;
+            cappedEncoderLastValues_[i] = 0;
+            cappedEncoderInitialized_[i] = false;
+        }
+    }
+
     virtual ~AudioPreset() {}
 
     virtual void Init(float sample_rate, daisy::DaisySeed *hw) = 0;

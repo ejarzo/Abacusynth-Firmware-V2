@@ -22,9 +22,13 @@ private:
     static constexpr float MAX_DECAY_SECONDS_ = 1.8f;
     static constexpr float MIN_AMP_DECAY_SECONDS_ = 0.035f;
     static constexpr float MAX_AMP_DECAY_SECONDS_ = 1.4f;
-    static constexpr float AMP_ATTACK_SECONDS_ = 0.1f;
+    static constexpr float AMP_ATTACK_SECONDS_ = 0.009f;
+    static constexpr float AMP_RETRIGGER_LEVEL_ = 0.05f;
     static constexpr float AMP_SUSTAIN_FLOOR_ = 0.13f;
     static constexpr float AMP_DECAY_BYPASS_THRESHOLD_ = 0.995f;
+    static constexpr float RESONANCE_MIN_ = 0.08f;
+    static constexpr float RESONANCE_MAX_ = 0.90f;
+    static constexpr float RESONANCE_SMOOTH_COEFF_ = 0.0015f;
     static constexpr float OUTPUT_GAIN_ = 1.45f;
 
     Oscillator sawOsc_;
@@ -49,6 +53,7 @@ private:
     float cutoffDistance_;
     float envAmount_;
     float resonance_;
+    float resonanceTarget_;
     float waveformBlend_;
     float accentDepth_;
     float accentGain_;
@@ -104,6 +109,17 @@ private:
     float NormalToAmpDecay(float normal) const
     {
         return MIN_AMP_DECAY_SECONDS_ * powf(MAX_AMP_DECAY_SECONDS_ / MIN_AMP_DECAY_SECONDS_, Clamp01(normal));
+    }
+
+    float NormalToResonance(float normal) const
+    {
+        float clamped = Clamp01(normal);
+        return RESONANCE_MIN_ + clamped * clamped * (RESONANCE_MAX_ - RESONANCE_MIN_);
+    }
+
+    void SetResonanceFromNormal(float normal)
+    {
+        resonanceTarget_ = NormalToResonance(normal);
     }
 
     void SetAmpDecayFromNormal(float normal)
@@ -175,7 +191,11 @@ private:
         if (retriggerEnvelope)
         {
             filterEnv_ = 1.0f;
-            ampDecayEnv_ = 1.0f;
+            if (ampDecayEnabled_)
+            {
+                ampDecayEnv_ = 1.0f;
+                ampEnv_ = fminf(ampEnv_, AMP_RETRIGGER_LEVEL_);
+            }
         }
         else if (accent > 0.0f && filterEnv_ < accent)
         {
@@ -217,6 +237,7 @@ public:
           cutoffDistance_(0.35f),
           envAmount_(0.45f),
           resonance_(0.35f),
+          resonanceTarget_(0.35f),
           waveformBlend_(0.0f),
           accentDepth_(0.65f),
           accentGain_(0.0f),
@@ -278,6 +299,7 @@ public:
         float ampCoeff = ampGate_ ? ampAttackCoeff_ : ampReleaseCoeff_;
         ampEnv_ += (ampTarget - ampEnv_) * ampCoeff;
         float ampDecayLevel = ampDecayEnabled_ ? AMP_SUSTAIN_FLOOR_ + ampDecayEnv_ * (1.0f - AMP_SUSTAIN_FLOOR_) : 1.0f;
+        resonance_ += (resonanceTarget_ - resonance_) * RESONANCE_SMOOTH_COEFF_;
 
         float cutoffMidi = 30.0f +
                            cutoffBase_ * 30.0f +
@@ -305,8 +327,7 @@ public:
         cutoffDistance_ = Clamp01(state.rods[0].normalizedRange);
         envAmount_ = 0.08f + RotationToNormal(state.rods[0].rotationSpeed) * 0.92f;
 
-        float resNormal = Clamp01(state.rods[1].normalizedRange);
-        resonance_ = 0.08f + resNormal * resNormal * 0.82f;
+        cutoffBase_ = Clamp01(state.rods[1].normalizedRange);
 
         float driveNormal = RotationToNormal(state.rods[1].rotationSpeed);
         saturationEffect_.SetDriveFromRotation(state.rods[1].rotationSpeed);
@@ -322,23 +343,32 @@ public:
     {
         if (rodIndex == 0)
         {
-            int step = (value % 10 + 10) % 10;
-            cutoffBase_ = static_cast<float>(step) / 9.0f;
+            int step = UpdateCappedEncoderStep(CappedEncoderSlot(rodIndex, state.rods[rodIndex].encoderButtonState), value);
+            SetResonanceFromNormal(static_cast<float>(step) / 9.0f);
             return;
         }
 
         if (rodIndex == 1)
         {
-            int step = (value % 10 + 10) % 10;
+            int step = UpdateCappedEncoderStep(CappedEncoderSlot(rodIndex, state.rods[rodIndex].encoderButtonState), value);
             waveformBlend_ = static_cast<float>(step) / 9.0f;
             return;
         }
 
         if (rodIndex == 2)
         {
-            int step = (value % 10 + 10) % 10;
+            int step = UpdateCappedEncoderStep(CappedEncoderSlot(rodIndex, state.rods[rodIndex].encoderButtonState), value);
             SetAmpDecayFromNormal(static_cast<float>(step) / 9.0f);
         }
+    }
+
+    float GetEncoderPreviewValue(size_t rodIndex, int value, const HardwareState &state) override
+    {
+        if (rodIndex >= NUM_RODS)
+            return 0.0f;
+
+        size_t slot = CappedEncoderSlot(rodIndex, state.rods[rodIndex].encoderButtonState);
+        return static_cast<float>(GetCappedEncoderStep(slot, value)) / 9.0f;
     }
 
     void OnEncoderButtonChange(size_t rodIndex, int buttonState, const HardwareState &state) override
@@ -353,13 +383,13 @@ public:
     {
         if (rodIndex == 0)
         {
-            cutoffBase_ = Clamp01((static_cast<float>(value) + 100.0f) / 200.0f);
+            SetResonanceFromNormal((static_cast<float>(value) + 100.0f) / 200.0f);
             return;
         }
 
         if (rodIndex == 1)
         {
-            resonance_ = 0.08f + Clamp01((static_cast<float>(value) + 100.0f) / 200.0f) * 0.82f;
+            SetResonanceFromNormal((static_cast<float>(value) + 100.0f) / 200.0f);
             return;
         }
 
